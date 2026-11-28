@@ -130,7 +130,9 @@ class BranchesResource:
             }
         )
         return _require_object(
-            self._client._request("POST", _branch_path(name, "/pick"), json=body),
+            self._client._request(
+                "POST", _branch_path(name, "/pick"), json=body, idempotent=dry_run is not None
+            ),
             "branch pick",
         )
 
@@ -213,7 +215,9 @@ class AsyncBranchesResource:
             }
         )
         return _require_object(
-            await self._client._arequest("POST", _branch_path(name, "/pick"), json=body),
+            await self._client._arequest(
+                "POST", _branch_path(name, "/pick"), json=body, idempotent=dry_run is not None
+            ),
             "branch pick",
         )
 
