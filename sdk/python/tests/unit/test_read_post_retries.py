@@ -173,3 +173,32 @@ def test_pick_retries_only_previews(invoke, dry_run):
         assert bodies[0] == bodies[1]
         assert bodies[0]["dry_run"] == dry_run
         assert delays == [0.5]
+
+
+@pytest.mark.parametrize("mode", ["candidates", "auto", "internal"])
+@pytest.mark.parametrize(
+    "fault,error_type", [(503, MemoriaServerError), (httpx.ReadTimeout, MemoriaConnectionError)]
+)
+def test_reflect_retries_only_candidate_reads(invoke, mode, fault, error_type):
+    call, delays = invoke
+    requests = []
+
+    def handler(request):
+        assert request.method == "POST" and request.url.path == "/v1/reflect"
+        assert json.loads(request.content) == {"mode": mode, "force": True}
+        requests.append(request)
+        if len(requests) == 1:
+            return fail(request, fault)
+        return httpx.Response(200, json={"candidates": [{"id": "c1"}]})
+
+    kwargs = {"mode": mode, "force": True}
+    if mode == "candidates":
+        result = call(handler, "reflect", kwargs, resource="governance")
+        assert result.candidates == [{"id": "c1"}]
+        assert len(requests) == 2
+        assert delays == [0.5]
+    else:
+        with pytest.raises(error_type):
+            call(handler, "reflect", kwargs, resource="governance")
+        assert len(requests) == 1
+        assert delays == []
