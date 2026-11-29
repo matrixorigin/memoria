@@ -49,7 +49,9 @@ class GovernanceResource:
                 "mode": mode,
             }
         )
-        data = self._client._request("POST", "/v1/reflect", json=body)
+        data = self._client._request(
+            "POST", "/v1/reflect", json=body, idempotent=(mode == "candidates")
+        )
         return GovernanceResult.from_dict(data)
 
 
@@ -74,5 +76,7 @@ class AsyncGovernanceResource:
                 "mode": mode,
             }
         )
-        data = await self._client._arequest("POST", "/v1/reflect", json=body)
+        data = await self._client._arequest(
+            "POST", "/v1/reflect", json=body, idempotent=(mode == "candidates")
+        )
         return GovernanceResult.from_dict(data)
