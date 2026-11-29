@@ -224,8 +224,11 @@ fi
 
 # ── Resolve install directory ───────────────────────────────────────
 
-if [ -z "$INSTALL_DIR" ]; then
+if [ -n "$INSTALL_DIR" ]; then
+  existing_binary="$INSTALL_DIR/memoria"
+else
   INSTALL_DIR=/usr/local/bin
+  existing_binary=$(command -v memoria || true)
 fi
 
 # ── Check existing installation ─────────────────────────────────────
@@ -235,14 +238,14 @@ SKIP_DOWNLOAD=false
 if [ -n "$INIT_TOOL" ] && [ -n "$INIT_API_URL" ] && [ -n "$INIT_TOKEN" ]; then
   FORCE=true
 fi
-if command -v memoria >/dev/null 2>&1; then
-  INSTALLED_VERSION="$(memoria --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+if [ -f "$existing_binary" ] && [ -x "$existing_binary" ]; then
+  INSTALLED_VERSION="$("$existing_binary" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
   if [ -n "$INSTALLED_VERSION" ]; then
     TARGET_VERSION="${TAG#v}"
     if [ "$INSTALLED_VERSION" = "$TARGET_VERSION" ]; then
       ok "memoria v${INSTALLED_VERSION} already installed (latest)"
       SKIP_DOWNLOAD=true
-      INSTALL_DIR="$(dirname "$(command -v memoria)")"
+      INSTALL_DIR="$(dirname "$existing_binary")"
     else
       info "memoria v${INSTALLED_VERSION} installed, upgrading to v${TARGET_VERSION}"
     fi
