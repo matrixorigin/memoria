@@ -329,6 +329,26 @@ def _validate_fulltext_search(
     return _normalize_fulltext_memory_types(memory_types)
 
 
+def _validate_purge_selectors(
+    memory_ids: list[str] | None,
+    topic: str | None,
+    session_id: str | None,
+    memory_types: list[str] | None,
+) -> None:
+    if memory_ids is None and topic is None and session_id is None:
+        raise MemoriaValidationError(
+            "purge: must specify at least one of memory_ids, topic, or session_id"
+        )
+    # The API ignores empty arrays. Keep the explicit [] in the request so a
+    # purge with only an empty ID list retains its no-op semantics.
+    if sum((bool(memory_ids), topic is not None, session_id is not None)) > 1:
+        raise MemoriaValidationError(
+            "purge: memory_ids, topic, and session_id are mutually exclusive"
+        )
+    if memory_types and session_id is None:
+        raise MemoriaValidationError("purge: memory_types requires session_id")
+
+
 def _replay_safe_store(idempotency_key: str | None, branch: str | None) -> bool | None:
     """Return ``True`` only when a keyed store may be replayed automatically.
 
@@ -648,23 +668,7 @@ class MemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> PurgeResult:
-        selectors = sum(
-            [
-                1 if memory_ids is not None else 0,
-                1 if topic is not None else 0,
-                1 if session_id is not None else 0,
-            ]
-        )
-        if selectors == 0:
-            raise MemoriaValidationError(
-                "purge: must specify at least one of memory_ids, topic, or session_id"
-            )
-        if selectors > 1:
-            raise MemoriaValidationError(
-                "purge: memory_ids, topic, and session_id are mutually exclusive"
-            )
-        if memory_types is not None and session_id is None:
-            raise MemoriaValidationError("purge: memory_types requires session_id")
+        _validate_purge_selectors(memory_ids, topic, session_id, memory_types)
         body = _strip_none(
             {
                 "memory_ids": memory_ids,
@@ -988,23 +992,7 @@ class AsyncMemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> PurgeResult:
-        selectors = sum(
-            [
-                1 if memory_ids is not None else 0,
-                1 if topic is not None else 0,
-                1 if session_id is not None else 0,
-            ]
-        )
-        if selectors == 0:
-            raise MemoriaValidationError(
-                "purge: must specify at least one of memory_ids, topic, or session_id"
-            )
-        if selectors > 1:
-            raise MemoriaValidationError(
-                "purge: memory_ids, topic, and session_id are mutually exclusive"
-            )
-        if memory_types is not None and session_id is None:
-            raise MemoriaValidationError("purge: memory_types requires session_id")
+        _validate_purge_selectors(memory_ids, topic, session_id, memory_types)
         body = _strip_none(
             {
                 "memory_ids": memory_ids,
