@@ -148,10 +148,21 @@ function collectRecentConversationMessages(
       break;
     }
     const remaining = options.maxChars - usedChars;
-    const content =
-      current.content.length > remaining ? current.content.slice(-remaining) : current.content;
-    usedChars += content.length;
-    output.unshift({ role: current.role, content });
+    if (current.content.length > remaining) {
+      let start = current.content.length - remaining;
+      // Keep the newest contiguous suffix without splitting a surrogate pair.
+      const before = current.content.charCodeAt(start - 1);
+      const after = current.content.charCodeAt(start);
+      if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) {
+        start++;
+      }
+      if (start < current.content.length) {
+        output.unshift({ role: current.role, content: current.content.slice(start) });
+      }
+      break;
+    }
+    usedChars += current.content.length;
+    output.unshift(current);
   }
 
   return output;
