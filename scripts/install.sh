@@ -287,7 +287,14 @@ if ! test_writeable "$INSTALL_DIR" 2>/dev/null; then
 fi
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+STAGE_DIR=""
+cleanup() {
+  rm -rf "$TMP"
+  if [ -n "$STAGE_DIR" ]; then
+    $SUDO rm -rf "$STAGE_DIR"
+  fi
+}
+trap cleanup EXIT
 
 info "Downloading ${BLUE}${GH_URL}${NC}"
 if ! curl -fL# --max-time 10 -o "$TMP/$ASSET" "$GH_URL" 2>/dev/null; then
@@ -319,9 +326,16 @@ fi
 # ── Install ─────────────────────────────────────────────────────────
 
 tar -xzf "$TMP/$ASSET" -C "$TMP"
-$SUDO rm -f "$INSTALL_DIR/memoria"
-$SUDO cp "$TMP/memoria" "$INSTALL_DIR/memoria"
-$SUDO chmod +x "$INSTALL_DIR/memoria"
+if [ -d "$INSTALL_DIR/memoria" ]; then
+  error "Install destination is a directory: $INSTALL_DIR/memoria"
+  exit 1
+fi
+# Stage on the destination filesystem so the final rename replaces the
+# executable only after the complete replacement is ready.
+STAGE_DIR=$($SUDO mktemp -d "$INSTALL_DIR/.memoria-install.XXXXXXXX")
+$SUDO cp "$TMP/memoria" "$STAGE_DIR/memoria"
+$SUDO chmod +x "$STAGE_DIR/memoria"
+$SUDO mv -f "$STAGE_DIR/memoria" "$INSTALL_DIR/memoria"
 
 printf '\n'
 ok "Installed ${GREEN}memoria${NC} to ${GREEN}${INSTALL_DIR}/memoria${NC}"
