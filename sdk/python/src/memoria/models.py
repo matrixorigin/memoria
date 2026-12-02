@@ -81,9 +81,12 @@ class Memory:
         memory_id = d.get("memory_id")
         if not isinstance(memory_id, str) or not memory_id.strip():
             raise MemoriaResponseError("Invalid memory response: expected a non-empty memory_id")
+        content = d.get("content")
+        if not isinstance(content, str):
+            raise MemoriaResponseError("Invalid memory response: expected string content")
         return cls(
             memory_id=memory_id,
-            content=d["content"],
+            content=content,
             memory_type=d.get("memory_type", "semantic"),
             trust_tier=d.get("trust_tier", "T3"),
             initial_confidence=float(d.get("initial_confidence", 0.65)),
