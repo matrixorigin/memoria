@@ -334,4 +334,6 @@ class ObserveResult:
                 "Invalid observe response: memories must be an array, "
                 f"got {type(memories).__name__}"
             )
+        if any(not isinstance(memory, dict) for memory in memories):
+            raise MemoriaResponseError("Invalid observe response: each memory must be an object")
         return cls(memories=list(memories), warning=d.get("warning"))
