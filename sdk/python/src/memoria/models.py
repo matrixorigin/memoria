@@ -237,11 +237,16 @@ class Profile:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Profile:
         d = _require_object(d, "profile")
-        return cls(
-            user_id=d.get("user_id", ""),
-            profile=d.get("profile", ""),
-            stats=d.get("stats", {}),
-        )
+        user_id = d.get("user_id")
+        profile = d.get("profile")
+        stats = d.get("stats", {})
+        if not isinstance(user_id, str) or not user_id:
+            raise MemoriaResponseError("Invalid profile response: expected a non-empty user_id")
+        if not isinstance(profile, str):
+            raise MemoriaResponseError("Invalid profile response: expected profile text")
+        if not isinstance(stats, dict):
+            raise MemoriaResponseError("Invalid profile response: expected a stats object")
+        return cls(user_id=user_id, profile=profile, stats=stats)
 
 
 @dataclass
