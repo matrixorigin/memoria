@@ -75,8 +75,11 @@ class Memory:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Memory:
         d = _require_object(d, "memory")
+        memory_id = d.get("memory_id")
+        if not isinstance(memory_id, str) or not memory_id.strip():
+            raise MemoriaResponseError("Invalid memory response: expected a non-empty memory_id")
         return cls(
-            memory_id=d["memory_id"],
+            memory_id=memory_id,
             content=d["content"],
             memory_type=d.get("memory_type", "semantic"),
             trust_tier=d.get("trust_tier", "T3"),
