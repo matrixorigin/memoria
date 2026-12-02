@@ -91,12 +91,8 @@ detect_target() {
 # ── Writability test ────────────────────────────────────────────────
 
 test_writeable() {
-  path="${1}/._memoria_write_test"
-  if touch "${path}" 2>/dev/null; then
-    rm -f "${path}"
-    return 0
-  fi
-  return 1
+  probe=$(mktemp "${1}/._memoria_write_test.XXXXXX") || return 1
+  rm -f "$probe"
 }
 
 # ── Sudo elevation ─────────────────────────────────────────────────
