@@ -83,9 +83,9 @@ $ChecksumUrl = "https://github.com/$Repo/releases/download/$Version/SHA256SUMS.t
 $SkipDownload = $false
 $existing = Get-Command memoria -ErrorAction SilentlyContinue
 if ($existing) {
-    $installed = (memoria --version 2>$null) -replace '.*?(\d+\.\d+\.\d+).*', '$1'
+    $installed = (memoria --version 2>$null) -creplace '^memoria ', ''
     $target_ver = $Version -replace '^v', ''
-    if ($installed -eq $target_ver) {
+    if ($installed -ceq $target_ver) {
         Write-Host "✓ memoria v$installed already installed (latest)" -ForegroundColor Green
         $Dir = Split-Path $existing.Source
         $SkipDownload = $true
