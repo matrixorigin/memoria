@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import pytest
 from pytest_httpx import HTTPXMock
 
 from memoria import AsyncMemoriaClient, MemoriaClient
+from memoria.exceptions import MemoriaResponseError
 from tests.conftest import API_KEY, BASE_URL
 
 PROFILE_STUB = {
@@ -64,3 +66,23 @@ async def test_async_profile_omits_unspecified_scope(httpx_mock: HTTPXMock) -> N
     request = httpx_mock.get_request()
     assert request is not None
     assert not request.url.params
+
+
+@pytest.mark.parametrize("body", [
+    {}, {"error": "lookup failed"}, {**PROFILE_STUB, "profile": None},
+    {**PROFILE_STUB, "user_id": 17}, {**PROFILE_STUB, "stats": []},
+])
+def test_profile_rejects_malformed_success(httpx_mock: HTTPXMock, body: dict) -> None:
+    httpx_mock.add_response(json=body)
+    with MemoriaClient(BASE_URL, API_KEY) as client:
+        with pytest.raises(MemoriaResponseError):
+            client.profile.me()
+
+
+async def test_async_profile_distinguishes_missing_from_empty(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(json={"user_id": "u", "stats": {}})
+    httpx_mock.add_response(json={"user_id": "u", "profile": "", "stats": {}})
+    async with AsyncMemoriaClient(BASE_URL, API_KEY) as client:
+        with pytest.raises(MemoriaResponseError):
+            await client.profile.me()
+        assert (await client.profile.me()).profile == ""
