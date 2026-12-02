@@ -171,3 +171,7 @@ if ($Tool -and $ApiUrl -and $Token) {
     Write-Host ""
     Write-Host "> Next: run 'memoria init -i' in your project directory to start the setup wizard" -ForegroundColor Cyan
 }
+
+if ($Tool -and $LASTEXITCODE -ne 0) {
+    throw "memoria init failed with exit code $LASTEXITCODE"
+}
