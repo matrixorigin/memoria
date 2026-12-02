@@ -235,7 +235,7 @@ if [ -n "$INIT_TOOL" ] && [ -n "$INIT_API_URL" ] && [ -n "$INIT_TOKEN" ]; then
   FORCE=true
 fi
 if [ -f "$existing_binary" ] && [ -x "$existing_binary" ]; then
-  INSTALLED_VERSION="$("$existing_binary" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+  INSTALLED_VERSION="$("$existing_binary" --version 2>/dev/null | sed -n 's/^memoria //p')"
   if [ -n "$INSTALLED_VERSION" ]; then
     TARGET_VERSION="${TAG#v}"
     if [ "$INSTALLED_VERSION" = "$TARGET_VERSION" ]; then

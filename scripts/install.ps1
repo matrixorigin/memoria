@@ -91,9 +91,9 @@ $existingPath = if ($explicitDir) {
     (Get-Command memoria -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 }
 if ($existingPath) {
-    $installed = (& $existingPath --version 2>$null) -replace '.*?(\d+\.\d+\.\d+).*', '$1'
+    $installed = (& $existingPath --version 2>$null) -creplace '^memoria ', ''
     $target_ver = $Version -replace '^v', ''
-    if ($installed -eq $target_ver) {
+    if ($installed -ceq $target_ver) {
         Write-Host "✓ memoria v$installed already installed (latest)" -ForegroundColor Green
         $Dir = Split-Path -Parent $existingPath
         $SkipDownload = $true
