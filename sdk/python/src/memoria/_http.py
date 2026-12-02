@@ -194,6 +194,7 @@ class _HttpTransport:
         if (
             parsed_base_url is None
             or parsed_base_url.scheme not in ("http", "https")
+            or bool(parsed_base_url.userinfo)
             or not parsed_base_url.host
             or not parsed_base_url.is_absolute_url
             or "?" in base_url
@@ -201,7 +202,8 @@ class _HttpTransport:
             or (parsed_port is not None and not 1 <= parsed_port <= 65535)
         ):
             raise MemoriaValidationError(
-                "base_url must be an absolute HTTP URL with a valid port and no query or fragment"
+                "base_url must be an absolute HTTP URL with a valid port "
+                "and no credentials, query or fragment"
             )
         if type(max_retries) is not int or max_retries < 0:
             raise MemoriaValidationError("max_retries must be a non-negative integer")
