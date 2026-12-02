@@ -75,9 +75,12 @@ class Memory:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Memory:
         d = _require_object(d, "memory")
+        content = d.get("content")
+        if not isinstance(content, str):
+            raise MemoriaResponseError("Invalid memory response: expected string content")
         return cls(
             memory_id=d["memory_id"],
-            content=d["content"],
+            content=content,
             memory_type=d.get("memory_type", "semantic"),
             trust_tier=d.get("trust_tier", "T3"),
             initial_confidence=float(d.get("initial_confidence", 0.65)),
