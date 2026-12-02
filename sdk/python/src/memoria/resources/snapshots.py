@@ -42,6 +42,13 @@ def _parse_created_snapshot(data: Any) -> Snapshot:
     return Snapshot.from_dict(data)
 
 
+def _snapshot_page_params(limit: int, offset: int) -> dict[str, int]:
+    for name, value in (("limit", limit), ("offset", offset)):
+        if isinstance(value, bool) or not isinstance(value, int) or not -2**63 <= value < 2**63:
+            raise MemoriaValidationError(f"snapshot list: {name} must be a signed 64-bit integer")
+    return {"limit": limit, "offset": offset}
+
+
 def _parse_snapshot_list(data: Any) -> builtins.list[Snapshot]:
     """Accept supported list envelopes; never mistake a malformed response for empty."""
     if data is None:  # 204 No Content
@@ -85,7 +92,7 @@ class SnapshotsResource:
         return _parse_created_snapshot(data)
 
     def list(self, *, limit: int = 20, offset: int = 0) -> list[Snapshot]:
-        params = {"limit": limit, "offset": offset}
+        params = _snapshot_page_params(limit, offset)
         data = self._client._request("GET", "/v1/snapshots", params=params)
         return _parse_snapshot_list(data)
 
@@ -143,7 +150,7 @@ class AsyncSnapshotsResource:
         return _parse_created_snapshot(data)
 
     async def list(self, *, limit: int = 20, offset: int = 0) -> list[Snapshot]:
-        params = {"limit": limit, "offset": offset}
+        params = _snapshot_page_params(limit, offset)
         data = await self._client._arequest("GET", "/v1/snapshots", params=params)
         return _parse_snapshot_list(data)
 

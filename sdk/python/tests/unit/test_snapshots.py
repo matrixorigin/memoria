@@ -103,3 +103,25 @@ async def test_async_create_requires_snapshot_name(httpx_mock: HTTPXMock, payloa
         with pytest.raises(MemoriaResponseError):
             await client.snapshots.create("requested")
     assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("params", [
+    {"limit": -(2**63) - 1}, {"offset": True}, {"limit": 1.5}, {"offset": 2**63},
+])
+def test_invalid_snapshot_page_fails_locally(client, httpx_mock, params):
+    with pytest.raises(MemoriaValidationError):
+        client.snapshots.list(**params)
+    assert not httpx_mock.get_requests()
+
+
+async def test_async_invalid_snapshot_page_fails_locally(async_client, httpx_mock):
+    with pytest.raises(MemoriaValidationError):
+        await async_client.snapshots.list(offset=False)
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize("limit,offset", [(0, 2**63 - 1), (-1, -(2**63))])
+def test_supported_snapshot_page_is_forwarded(client, httpx_mock, limit, offset):
+    httpx_mock.add_response(json={"snapshots": []})
+    assert client.snapshots.list(limit=limit, offset=offset) == []
+    assert dict(httpx_mock.get_request().url.params) == {"limit": str(limit), "offset": str(offset)}
