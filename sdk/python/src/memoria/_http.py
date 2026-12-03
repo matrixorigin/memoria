@@ -144,7 +144,9 @@ def _has_json_media_type(resp: httpx.Response) -> bool:
 def _map_error(resp: httpx.Response) -> MemoriaAPIError:
     """Convert an error HTTP response to the appropriate exception subclass."""
     try:
-        detail = resp.json().get("detail") or resp.text
+        detail = resp.json().get("detail")
+        if detail is None or detail == "":
+            detail = resp.text
     except Exception:
         detail = resp.text
     if not isinstance(detail, str):
