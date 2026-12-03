@@ -157,7 +157,10 @@ print_path_hint() {
 confirm() {
   if [ "$FORCE" = true ]; then return 0; fi
   printf "%s " "$* ${BOLD}[y/N]${NC}"
-  read -r yn < /dev/tty || return 1
+  if ! read -r yn < /dev/tty; then
+    error "Cannot read installation confirmation. Use --yes for unattended installation."
+    exit 1
+  fi
   case "$yn" in
     [Yy]*) return 0 ;;
     *) return 1 ;;
