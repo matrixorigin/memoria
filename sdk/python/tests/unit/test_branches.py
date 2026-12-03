@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pytest_httpx import HTTPXMock
 
-from memoria import MemoriaClient
+from memoria import MemoriaClient, MemoriaResponseError
 from memoria.models import ApplyResult, Branch
 from tests.conftest import BASE_URL, API_KEY, BRANCH_STUB
 
@@ -84,3 +84,21 @@ def test_pick(httpx_mock: HTTPXMock, client: MemoriaClient) -> None:
         selector={"type": "key_list", "keys": ["mem_1"]},
     )
     assert result["picked"] == 1
+
+
+@pytest.mark.parametrize("method", ["diff", "diff_items"])
+@pytest.mark.parametrize("body", [[], "not an object", None])
+def test_diff_rejects_non_object(client, httpx_mock, method, body):
+    httpx_mock.add_response(json=body)
+    with pytest.raises(MemoriaResponseError, match="branch diff"):
+        getattr(client.branches, method)("feature")
+
+
+@pytest.mark.parametrize("method", ["diff", "diff_items"])
+async def test_async_diff_requires_object(async_client, httpx_mock, method):
+    httpx_mock.add_response(json=[])
+    httpx_mock.add_response(json={"result": "no changes", "future": []})
+    read = getattr(async_client.branches, method)
+    with pytest.raises(MemoriaResponseError, match="branch diff"):
+        await read("feature")
+    assert await read("feature") == {"result": "no changes", "future": []}

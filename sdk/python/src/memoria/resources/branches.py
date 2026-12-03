@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 
 from ..exceptions import MemoriaConnectionError
-from ..models import ApplyResult, Branch
+from ..models import ApplyResult, Branch, _require_object
 
 if TYPE_CHECKING:
     from .._http import _HttpTransport
@@ -59,7 +59,8 @@ class BranchesResource:
 
     def diff(self, name: str) -> dict[str, Any]:
         """Return high-level diff statistics (no pagination)."""
-        return cast(dict[str, Any], self._client._request("GET", _branch_path(name, "/diff")))
+        data = self._client._request("GET", _branch_path(name, "/diff"))
+        return _require_object(data, "branch diff")
 
     def diff_items(
         self,
@@ -70,10 +71,8 @@ class BranchesResource:
     ) -> dict[str, Any]:
         """Return per-entry diff with optional pagination."""
         params = _strip_none({"limit": limit, "cursor": cursor})
-        return cast(
-            dict[str, Any],
-            self._client._request("GET", _branch_path(name, "/diff-items"), params=params),
-        )
+        data = self._client._request("GET", _branch_path(name, "/diff-items"), params=params)
+        return _require_object(data, "branch diff-items")
 
     def merge(self, name: str, *, strategy: str = "accept") -> None:
         self._client._request("POST", _branch_path(name, "/merge"), json={"strategy": strategy})
@@ -150,9 +149,8 @@ class AsyncBranchesResource:
         await self._client._arequest("POST", _branch_path(name, "/checkout"), json={})
 
     async def diff(self, name: str) -> dict[str, Any]:
-        return cast(
-            dict[str, Any], await self._client._arequest("GET", _branch_path(name, "/diff"))
-        )
+        data = await self._client._arequest("GET", _branch_path(name, "/diff"))
+        return _require_object(data, "branch diff")
 
     async def diff_items(
         self,
@@ -162,10 +160,8 @@ class AsyncBranchesResource:
         cursor: str | None = None,
     ) -> dict[str, Any]:
         params = _strip_none({"limit": limit, "cursor": cursor})
-        return cast(
-            dict[str, Any],
-            await self._client._arequest("GET", _branch_path(name, "/diff-items"), params=params),
-        )
+        data = await self._client._arequest("GET", _branch_path(name, "/diff-items"), params=params)
+        return _require_object(data, "branch diff-items")
 
     async def merge(self, name: str, *, strategy: str = "accept") -> None:
         await self._client._arequest(
