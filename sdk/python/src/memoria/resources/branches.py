@@ -129,9 +129,9 @@ class BranchesResource:
                 "dry_run": dry_run,
             }
         )
-        return cast(
-            dict[str, Any],
+        return _require_object(
             self._client._request("POST", _branch_path(name, "/pick"), json=body),
+            "branch pick",
         )
 
 
@@ -212,8 +212,8 @@ class AsyncBranchesResource:
                 "dry_run": dry_run,
             }
         )
-        return cast(
-            dict[str, Any],
+        return _require_object(
             await self._client._arequest("POST", _branch_path(name, "/pick"), json=body),
+            "branch pick",
         )
 
