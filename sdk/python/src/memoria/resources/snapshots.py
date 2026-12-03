@@ -91,8 +91,20 @@ class SnapshotsResource:
         data = self._client._request("POST", "/v1/snapshots", json=body)
         return _parse_created_snapshot(data)
 
-    def list(self, *, limit: int = 20, offset: int = 0) -> list[Snapshot]:
-        params = _snapshot_page_params(limit, offset)
+    def list(
+        self,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        include_safety: bool | None = None,
+        resolve_memory_counts: bool | None = None,
+    ) -> list[Snapshot]:
+        """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
+        params = _strip_none({
+            **_snapshot_page_params(limit, offset),
+            "include_safety": include_safety,
+            "resolve_memory_counts": resolve_memory_counts,
+        })
         data = self._client._request("GET", "/v1/snapshots", params=params)
         return _parse_snapshot_list(data)
 
@@ -149,8 +161,20 @@ class AsyncSnapshotsResource:
         data = await self._client._arequest("POST", "/v1/snapshots", json=body)
         return _parse_created_snapshot(data)
 
-    async def list(self, *, limit: int = 20, offset: int = 0) -> list[Snapshot]:
-        params = _snapshot_page_params(limit, offset)
+    async def list(
+        self,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        include_safety: bool | None = None,
+        resolve_memory_counts: bool | None = None,
+    ) -> list[Snapshot]:
+        """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
+        params = _strip_none({
+            **_snapshot_page_params(limit, offset),
+            "include_safety": include_safety,
+            "resolve_memory_counts": resolve_memory_counts,
+        })
         data = await self._client._arequest("GET", "/v1/snapshots", params=params)
         return _parse_snapshot_list(data)
 
