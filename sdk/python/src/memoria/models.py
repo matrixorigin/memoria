@@ -30,9 +30,9 @@ def _require_object(d: Any, what: str) -> dict[str, Any]:
     return d
 
 
-def _parse_dt(value: str | None) -> datetime | None:
+def _parse_dt(value: object) -> datetime | None:
     """Parse an ISO-8601 / RFC-3339 string to a timezone-aware datetime, or return None."""
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
     try:
         # Python 3.10 accepts only 3 or 6 fractional digits, while the API's

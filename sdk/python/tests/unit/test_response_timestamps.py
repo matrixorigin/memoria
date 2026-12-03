@@ -41,3 +41,15 @@ def test_invalid_or_missing_timestamp(stamp):
 )
 def test_whole_seconds_and_naive_timestamp(stamp):
     assert _parse_dt(stamp) == datetime(2026, 11, 11, 4, 42, 18, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("stamp", [1733072400, True, ["invalid"], {"seconds": 123}])
+def test_memory_page_preserves_records_with_non_text_timestamp(sync_client, httpx_mock, stamp):
+    httpx_mock.add_response(json={"items": [
+        {"memory_id": "m1", "content": "first", "created_at": stamp},
+        {"memory_id": "m2", "content": "second", "created_at": "2026-12-01T00:00:00Z"},
+    ]})
+    page = sync_client.memories.list()
+    assert [item.memory_id for item in page.items] == ["m1", "m2"]
+    assert page.items[0].created_at is None
+    assert page.items[1].created_at == datetime(2026, 12, 1, tzinfo=timezone.utc)
