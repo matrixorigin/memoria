@@ -163,6 +163,7 @@ confirm() {
 INIT_TOOL=""
 INIT_API_URL=""
 INIT_TOKEN=""
+INIT_CREDENTIAL_OPTION=false
 
 # ── Parse args ──────────────────────────────────────────────────────
 
@@ -174,8 +175,8 @@ while [ $# -gt 0 ]; do
     -n|--dry-run)      DRY_RUN=true; shift ;;
     --no-telemetry)    NO_TELEMETRY=1; shift ;;
     --tool)            INIT_TOOL="$2"; shift 2 ;;
-    --api-url)         INIT_API_URL="$2"; shift 2 ;;
-    --token)           INIT_TOKEN="$2"; shift 2 ;;
+    --api-url)         INIT_CREDENTIAL_OPTION=true; INIT_API_URL="$2"; shift 2 ;;
+    --token)           INIT_CREDENTIAL_OPTION=true; INIT_TOKEN="$2"; shift 2 ;;
     -h|--help)
       printf "Usage: install.sh [options]\n\n"
       printf "  -v, --version TAG      Version to install (default: latest)\n"
@@ -195,6 +196,13 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "$INIT_CREDENTIAL_OPTION" = true ]; then
+  if [ -z "$INIT_TOOL" ] || [ -z "$INIT_API_URL" ] || [ -z "$INIT_TOKEN" ]; then
+    error "Unattended initialization requires --tool, --api-url, and --token together"
+    exit 1
+  fi
+fi
 
 # ── Resolve target & URL ────────────────────────────────────────────
 
