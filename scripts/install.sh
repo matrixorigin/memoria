@@ -193,7 +193,10 @@ while [ $# -gt 0 ]; do
       printf "  -h, --help             Show this help\n"
       exit 0
       ;;
-    *) shift ;;
+    *)
+      error "Unknown installer argument. Run install.sh --help for usage."
+      exit 1
+      ;;
   esac
 done
 
