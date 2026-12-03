@@ -157,6 +157,8 @@ class Snapshot:
     created_at: datetime | None = None
     description: str | None = None
 
+    memory_count: int | None = None
+
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Snapshot:
         d = _require_object(d, "snapshot")
@@ -164,6 +166,7 @@ class Snapshot:
             name=d["name"],
             created_at=_parse_dt(d.get("created_at")),
             description=d.get("description"),
+            memory_count=d.get("memory_count"),
         )
 
 
