@@ -292,6 +292,9 @@ class GovernanceResult:
             raise MemoriaResponseError(
                 "Invalid governance response: cooldown_remaining_s must be a non-negative integer"
             )
+        warnings = d.get("warnings", [])
+        if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
+            raise MemoriaResponseError("Invalid governance response: warnings must be an array of strings")
         return cls(
             skipped=skipped,
             cooldown_remaining_s=remaining,
@@ -303,7 +306,7 @@ class GovernanceResult:
             orphaned_scenes=int(d.get("orphaned_scenes", 0)),
             promoted=int(d.get("promoted", 0)),
             demoted=int(d.get("demoted", 0)),
-            warnings=list(d.get("warnings", [])),
+            warnings=list(warnings),
             decision_count=int(d.get("decision_count", 0)),
             scenes_created=int(d.get("scenes_created", 0)),
             candidates_found=int(d.get("candidates_found", 0)),
