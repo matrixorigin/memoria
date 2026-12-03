@@ -206,10 +206,11 @@ fi
 
 TAG="${VERSION:-latest}"
 if [ "$TAG" = "latest" ]; then
-  RESOLVED_TAG=$(curl -sSf -o /dev/null -w '%{redirect_url}' "https://github.com/${REPO}/releases/latest" 2>/dev/null | grep -oE '[^/]+$')
-  if [ -n "$RESOLVED_TAG" ]; then
-    TAG="$RESOLVED_TAG"
+  if ! redirect=$(curl -sSf -o /dev/null -w '%{redirect_url}' "https://github.com/${REPO}/releases/latest") || [ -z "${redirect##*/}" ]; then
+    error "Could not resolve the latest release. Retry or specify a tag with --version."
+    exit 1
   fi
+  TAG=${redirect##*/}
 fi
 ASSET="memoria-${TARGET}.tar.gz"
 GH_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
