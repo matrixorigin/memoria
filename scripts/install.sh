@@ -236,7 +236,7 @@ if [ -n "$INIT_TOOL" ] && [ -n "$INIT_API_URL" ] && [ -n "$INIT_TOKEN" ]; then
   FORCE=true
 fi
 if command -v memoria >/dev/null 2>&1; then
-  INSTALLED_VERSION="$(memoria --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+  INSTALLED_VERSION="$(memoria --version 2>/dev/null | awk '$1 == "memoria" && NF == 2 { print $2; exit }')"
   if [ -n "$INSTALLED_VERSION" ]; then
     TARGET_VERSION="${TAG#v}"
     if [ "$INSTALLED_VERSION" = "$TARGET_VERSION" ]; then
