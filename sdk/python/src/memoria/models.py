@@ -75,12 +75,22 @@ class Memory:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Memory:
         d = _require_object(d, "memory")
+        raw_confidence = d.get("initial_confidence", 0.65)
+        error = "Invalid memory response: initial_confidence must be a finite number from 0 to 1"
+        if isinstance(raw_confidence, bool):
+            raise MemoriaResponseError(error)
+        try:
+            confidence = float(raw_confidence)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise MemoriaResponseError(error) from exc
+        if not 0 <= confidence <= 1:
+            raise MemoriaResponseError(error)
         return cls(
             memory_id=d["memory_id"],
             content=d["content"],
             memory_type=d.get("memory_type", "semantic"),
             trust_tier=d.get("trust_tier", "T3"),
-            initial_confidence=float(d.get("initial_confidence", 0.65)),
+            initial_confidence=confidence,
             is_active=bool(d.get("is_active", True)),
             user_id=d.get("user_id", ""),
             author_id=d.get("author_id"),
