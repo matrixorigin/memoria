@@ -3688,7 +3688,7 @@ impl MemoryService {
         };
         match items.as_slice() {
             [] => Ok(Vec::new()),
-            [decision] => {
+            [decision] if decision.is_object() => {
                 #[derive(serde::Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Decision {
@@ -3714,7 +3714,7 @@ impl MemoryService {
                 ))
             }
             _ => Err(MemoriaError::Validation(
-                "expected one standalone decision or none".into(),
+                "expected one standalone decision object or none".into(),
             )),
         }
     }

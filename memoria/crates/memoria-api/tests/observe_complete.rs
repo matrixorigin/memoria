@@ -75,6 +75,7 @@ async fn isolated_user_claims_require_supported_extraction_and_never_fall_back_t
         (CLAIM, json!([{"type":"profile","confidence":1.0}])),
         ("use that instead", json!([])),
         ("Yes, that is correct.", json!([])),
+        ("positional decision", json!([["profile", 1.0]])),
         (
             "Do not save",
             json!([{"type":"profile","confidence":1.0,"content":"altered quote"}]),
@@ -99,6 +100,7 @@ async fn isolated_user_claims_require_supported_extraction_and_never_fall_back_t
         for (text, status, persist) in [
             ("Actually, use that instead.", 200, false),
             ("Yes, that is correct.", 200, false),
+            ("positional decision", 503, false),
             ("Do not save the statement: I prefer Go.", 503, false),
             ("two decisions", 503, false),
             (CLAIM, 200, true),
