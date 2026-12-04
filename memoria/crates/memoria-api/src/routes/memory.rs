@@ -904,6 +904,7 @@ async fn observe_result_with_scope(
                 if matches!(
                     err,
                     memoria_core::MemoriaError::ObserveExtractionUnavailable(_)
+                        | memoria_core::MemoriaError::Embedding(_)
                 ) =>
             {
                 (
