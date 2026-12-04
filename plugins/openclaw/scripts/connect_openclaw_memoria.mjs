@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+
+import { resolveExecutable, resolveOpenClawHome } from "./platform.mjs";
 
 function fail(message) {
   console.error(`[thememoria] ${message}`);
@@ -28,24 +29,6 @@ function normalizeUrl(value) {
   return value.trim().replace(/\/+$/, "");
 }
 
-function resolveExecutable(command) {
-  if (!command) {
-    return null;
-  }
-  if (command.includes("/") || command.includes("\\")) {
-    return fs.existsSync(command) ? path.resolve(command) : null;
-  }
-  const result = spawnSync("/usr/bin/env", ["which", command], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  if (result.status !== 0 || typeof result.stdout !== "string") {
-    return null;
-  }
-  const resolved = result.stdout.trim().split(/\r?\n/).find(Boolean);
-  return resolved ? path.resolve(resolved) : null;
-}
-
 function binaryLacksLocalEmbeddingSupport(executablePath) {
   try {
     const content = fs.readFileSync(executablePath);
@@ -65,7 +48,7 @@ const pluginId = readArg("--plugin-id", "thememoria").trim() || "thememoria";
 const configFile = path.resolve(
   readArg(
     "--config-file",
-    path.join(process.env.HOME || "", ".openclaw", "openclaw.json"),
+    path.join(resolveOpenClawHome(), ".openclaw", "openclaw.json"),
   ),
 );
 
