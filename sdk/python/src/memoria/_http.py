@@ -136,7 +136,7 @@ _HTTP_STATUS_TEXTS: dict[int, str] = {
 
 
 def _has_json_media_type(resp: httpx.Response) -> bool:
-    media_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
+    media_type: str = str(resp.headers.get("content-type", "")).partition(";")[0].strip().lower()
     subtype = media_type.partition("/")[2]
     return subtype == "json" or subtype.endswith("+json")
 
