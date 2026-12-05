@@ -63,7 +63,8 @@ $Repo = if ($env:MEMORIA_REPO) { $env:MEMORIA_REPO } else { 'matrixorigin/Memori
 $Target = 'x86_64-pc-windows-msvc'
 $Asset = "memoria-$Target.zip"
 
-if (-not $Dir) {
+$explicitDir = [bool]$Dir
+if (-not $explicitDir) {
     $Dir = Join-Path $env:LOCALAPPDATA 'Programs\memoria'
 }
 
@@ -81,13 +82,20 @@ $ChecksumUrl = "https://github.com/$Repo/releases/download/$Version/SHA256SUMS.t
 # ── Check existing installation ─────────────────────────────────────
 
 $SkipDownload = $false
-$existing = Get-Command memoria -ErrorAction SilentlyContinue
-if ($existing) {
-    $installed = (memoria --version 2>$null) -replace '.*?(\d+\.\d+\.\d+).*', '$1'
+$existingPath = if ($explicitDir) {
+    $candidate = Join-Path $Dir 'memoria.exe'
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        (Get-Item -LiteralPath $candidate).FullName
+    }
+} else {
+    (Get-Command memoria -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+}
+if ($existingPath) {
+    $installed = (& $existingPath --version 2>$null) -replace '.*?(\d+\.\d+\.\d+).*', '$1'
     $target_ver = $Version -replace '^v', ''
     if ($installed -eq $target_ver) {
         Write-Host "✓ memoria v$installed already installed (latest)" -ForegroundColor Green
-        $Dir = Split-Path $existing.Source
+        $Dir = Split-Path -Parent $existingPath
         $SkipDownload = $true
     } else {
         Write-Host "> memoria v$installed installed, upgrading to v$target_ver"
