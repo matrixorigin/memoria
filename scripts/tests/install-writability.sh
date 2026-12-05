@@ -12,6 +12,6 @@ printf 'keep me\n' > "$target/._memoria_write_test"
 if PATH="$tmp/bin:$PATH" sh "$installer" -y -v v0.0.0-test -d "$target" > "$tmp/log" 2>&1; then
   exit 1
 fi
-grep -q 'Download failed' "$tmp/log"
+grep -qi 'download failed' "$tmp/log"
 grep -qx 'keep me' "$target/._memoria_write_test"
 [ "$(ls -A "$target")" = ._memoria_write_test ]
