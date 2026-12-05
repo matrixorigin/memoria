@@ -162,6 +162,10 @@ async def test_async_retry_budget_keeps_initial_attempt_and_exact_retry_count(
         "localhost:8100",
         "/relative",
         "ftp://memoria.test",
+        "https://user:password@memoria.test",
+        "https://user@memoria.test",
+        "https://:password@memoria.test",
+        "https://user%40tenant:p%40ss@memoria.test/prefix/",
         "http://",
         "https://memoria.test?tenant=one",
         "https://memoria.test?",
@@ -188,7 +192,10 @@ def test_invalid_base_url_fails_before_allocating_http_client(
 
 
 @pytest.mark.parametrize("client_type", [MemoriaClient, AsyncMemoriaClient])
-@pytest.mark.parametrize("base_url", ["http://localhost:8100", "https://memoria.test/prefix/"])
+@pytest.mark.parametrize(
+    "base_url",
+    ["http://localhost:8100", "https://memoria.test/prefix/", "https://memoria.test/user@tenant/"],
+)
 def test_valid_base_url_reaches_http_client_factory(
     monkeypatch: pytest.MonkeyPatch, client_type: type, base_url: str
 ) -> None:
@@ -201,3 +208,19 @@ def test_valid_base_url_reaches_http_client_factory(
     expected_factory.assert_called_once()
 
 
+@pytest.mark.parametrize("base_url", [BASE_URL, "https://memoria.test/user@tenant/"])
+def test_valid_base_url_preserves_bearer_auth(httpx_mock: HTTPXMock, base_url: str) -> None:
+    httpx_mock.add_response(url=base_url.rstrip("/") + "/health", json={"status": "ok"})
+    with MemoriaClient(base_url, API_KEY) as client:
+        assert client.ping()
+    assert httpx_mock.get_request().headers["Authorization"] == f"Bearer {API_KEY}"
+
+
+@pytest.mark.parametrize("base_url", [BASE_URL, "https://memoria.test/user@tenant/"])
+async def test_valid_base_url_preserves_bearer_auth_async(
+    httpx_mock: HTTPXMock, base_url: str
+) -> None:
+    httpx_mock.add_response(url=base_url.rstrip("/") + "/health", json={"status": "ok"})
+    async with AsyncMemoriaClient(base_url, API_KEY) as client:
+        assert await client.ping()
+    assert httpx_mock.get_request().headers["Authorization"] == f"Bearer {API_KEY}"
