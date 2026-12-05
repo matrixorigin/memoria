@@ -17,7 +17,7 @@
 # Env:
 #   MEMORIA_REPO           GitHub repo (default: matrixorigin/Memoria)
 #   MEMORIA_VERSION        Version tag (default: latest)
-#   MEMORIA_GHPROXY        ghproxy base URL (default: https://ghfast.top, auto-detected)
+#   MEMORIA_GHPROXY        Optional HTTPS mirror base URL (disabled by default)
 #   MEMORIA_NO_TELEMETRY   Set to 1 to disable install telemetry
 
 set -eu
@@ -91,12 +91,8 @@ detect_target() {
 # ── Writability test ────────────────────────────────────────────────
 
 test_writeable() {
-  path="${1}/._memoria_write_test"
-  if touch "${path}" 2>/dev/null; then
-    rm -f "${path}"
-    return 0
-  fi
-  return 1
+  probe=$(mktemp "${1}/._memoria_write_test.XXXXXX") || return 1
+  rm -f "$probe"
 }
 
 # ── Sudo elevation ─────────────────────────────────────────────────
@@ -157,7 +153,10 @@ print_path_hint() {
 confirm() {
   if [ "$FORCE" = true ]; then return 0; fi
   printf "%s " "$* ${BOLD}[y/N]${NC}"
-  read -r yn < /dev/tty || return 1
+  if ! read -r yn < /dev/tty; then
+    error "Cannot read installation confirmation. Use --yes for unattended installation."
+    exit 1
+  fi
   case "$yn" in
     [Yy]*) return 0 ;;
     *) return 1 ;;
@@ -167,6 +166,7 @@ confirm() {
 INIT_TOOL=""
 INIT_API_URL=""
 INIT_TOKEN=""
+INIT_CREDENTIAL_OPTION=false
 
 # ── Parse args ──────────────────────────────────────────────────────
 
@@ -178,8 +178,8 @@ while [ $# -gt 0 ]; do
     -n|--dry-run)      DRY_RUN=true; shift ;;
     --no-telemetry)    NO_TELEMETRY=1; shift ;;
     --tool)            INIT_TOOL="$2"; shift 2 ;;
-    --api-url)         INIT_API_URL="$2"; shift 2 ;;
-    --token)           INIT_TOKEN="$2"; shift 2 ;;
+    --api-url)         INIT_CREDENTIAL_OPTION=true; INIT_API_URL="$2"; shift 2 ;;
+    --token)           INIT_CREDENTIAL_OPTION=true; INIT_TOKEN="$2"; shift 2 ;;
     -h|--help)
       printf "Usage: install.sh [options]\n\n"
       printf "  -v, --version TAG      Version to install (default: latest)\n"
@@ -193,9 +193,19 @@ while [ $# -gt 0 ]; do
       printf "  -h, --help             Show this help\n"
       exit 0
       ;;
-    *) shift ;;
+    *)
+      error "Unknown installer argument. Run install.sh --help for usage."
+      exit 1
+      ;;
   esac
 done
+
+if [ "$INIT_CREDENTIAL_OPTION" = true ]; then
+  if [ -z "$INIT_TOOL" ] || [ -z "$INIT_API_URL" ] || [ -z "$INIT_TOKEN" ]; then
+    error "Unattended initialization requires --tool, --api-url, and --token together"
+    exit 1
+  fi
+fi
 
 # ── Resolve target & URL ────────────────────────────────────────────
 
@@ -207,25 +217,38 @@ fi
 
 TAG="${VERSION:-latest}"
 if [ "$TAG" = "latest" ]; then
-  RESOLVED_TAG=$(curl -sSf -o /dev/null -w '%{redirect_url}' "https://github.com/${REPO}/releases/latest" 2>/dev/null | grep -oE '[^/]+$')
-  if [ -n "$RESOLVED_TAG" ]; then
-    TAG="$RESOLVED_TAG"
+  if ! redirect=$(curl -sSf -o /dev/null -w '%{redirect_url}' "https://github.com/${REPO}/releases/latest") || [ -z "${redirect##*/}" ]; then
+    error "Could not resolve the latest release. Retry or specify a tag with --version."
+    exit 1
   fi
+  TAG=${redirect##*/}
 fi
 ASSET="memoria-${TARGET}.tar.gz"
 GH_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET}"
 GH_SUM_URL="https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS.txt"
-GHPROXY="${MEMORIA_GHPROXY:-https://ghfast.top}"
+# Mirrors are opt-in, never an implicit change of the release source.
+GHPROXY="${MEMORIA_GHPROXY:-}"
+if [ -n "$GHPROXY" ]; then
+  case "$GHPROXY" in
+    https://*) GHPROXY="${GHPROXY%/}" ;;
+    *) error "MEMORIA_GHPROXY must be an HTTPS URL"; exit 1 ;;
+  esac
+fi
 
 if [ "$DRY_RUN" = true ]; then
   echo "URL: $GH_URL"
+  echo "Checksum URL: $GH_SUM_URL"
+  echo "Mirror: ${GHPROXY:-disabled (set MEMORIA_GHPROXY to enable)}"
   exit 0
 fi
 
 # ── Resolve install directory ───────────────────────────────────────
 
-if [ -z "$INSTALL_DIR" ]; then
+if [ -n "$INSTALL_DIR" ]; then
+  existing_binary="$INSTALL_DIR/memoria"
+else
   INSTALL_DIR=/usr/local/bin
+  existing_binary=$(command -v memoria || true)
 fi
 
 # ── Check existing installation ─────────────────────────────────────
@@ -235,14 +258,14 @@ SKIP_DOWNLOAD=false
 if [ -n "$INIT_TOOL" ] && [ -n "$INIT_API_URL" ] && [ -n "$INIT_TOKEN" ]; then
   FORCE=true
 fi
-if command -v memoria >/dev/null 2>&1; then
-  INSTALLED_VERSION="$(memoria --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+if [ -f "$existing_binary" ] && [ -x "$existing_binary" ]; then
+  INSTALLED_VERSION="$("$existing_binary" --version 2>/dev/null | sed -n 's/^memoria //p')"
   if [ -n "$INSTALLED_VERSION" ]; then
     TARGET_VERSION="${TAG#v}"
     if [ "$INSTALLED_VERSION" = "$TARGET_VERSION" ]; then
       ok "memoria v${INSTALLED_VERSION} already installed (latest)"
       SKIP_DOWNLOAD=true
-      INSTALL_DIR="$(dirname "$(command -v memoria)")"
+      INSTALL_DIR="$(dirname "$existing_binary")"
     else
       info "memoria v${INSTALLED_VERSION} installed, upgrading to v${TARGET_VERSION}"
     fi
@@ -284,41 +307,60 @@ if ! test_writeable "$INSTALL_DIR" 2>/dev/null; then
 fi
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+STAGE_DIR=""
+cleanup() {
+  rm -rf "$TMP"
+  if [ -n "$STAGE_DIR" ]; then
+    $SUDO rm -rf "$STAGE_DIR"
+  fi
+}
+trap cleanup EXIT
 
 info "Downloading ${BLUE}${GH_URL}${NC}"
-if ! curl -fL# --max-time 10 -o "$TMP/$ASSET" "$GH_URL" 2>/dev/null; then
-  warn "Direct download failed, retrying via proxy: ${GHPROXY}"
+# Limit connection setup, not the total time needed to download a release.
+if ! curl -fL# --connect-timeout 10 --retry 2 -o "$TMP/$ASSET" "$GH_URL" 2>/dev/null; then
+  if [ -z "$GHPROXY" ]; then
+    error "Direct download failed; set MEMORIA_GHPROXY to opt in to an HTTPS mirror"
+    exit 1
+  fi
+  warn "Direct download failed; using explicitly configured mirror: ${GHPROXY}"
   URL="${GHPROXY}/${GH_URL}"
-  SUM_URL="${GHPROXY}/${GH_SUM_URL}"
   info "Downloading ${BLUE}${URL}${NC}"
-  curl -fL# -o "$TMP/$ASSET" "$URL" || {
+  curl -fL# --connect-timeout 10 --retry 2 -o "$TMP/$ASSET" "$URL" || {
     error "Download failed — check that version '${TAG}' exists"
     info "Available releases: ${BLUE}https://github.com/${REPO}/releases${NC}"
     exit 1
   }
-else
-  URL="$GH_URL"
-  SUM_URL="$GH_SUM_URL"
 fi
 
 # ── Verify checksum ─────────────────────────────────────────────────
 
-if curl -sSLf -o "$TMP/SHA256SUMS.txt" "$SUM_URL" 2>/dev/null; then
-  if (cd "$TMP" && grep -F "$ASSET" SHA256SUMS.txt | (sha256sum -c 2>/dev/null || shasum -a 256 -c 2>/dev/null)); then
-    ok "Checksum verified"
-  else
-    error "Checksum verification failed"
-    exit 1
-  fi
+# Never trust a mirror's checksum: fetch it exclusively from GitHub over TLS.
+# If the official checksum is unavailable, installation MUST fail closed.
+if ! curl -sSLf --connect-timeout 10 --retry 2 -o "$TMP/SHA256SUMS.txt" "$GH_SUM_URL" 2>/dev/null; then
+  error "Cannot fetch official SHA256SUMS.txt from GitHub; refusing to install"
+  exit 1
+fi
+if (cd "$TMP" && grep -F "$ASSET" SHA256SUMS.txt | (sha256sum -c 2>/dev/null || shasum -a 256 -c 2>/dev/null)); then
+  ok "Checksum verified"
+else
+  error "Checksum verification failed"
+  exit 1
 fi
 
 # ── Install ─────────────────────────────────────────────────────────
 
 tar -xzf "$TMP/$ASSET" -C "$TMP"
-$SUDO rm -f "$INSTALL_DIR/memoria"
-$SUDO cp "$TMP/memoria" "$INSTALL_DIR/memoria"
-$SUDO chmod +x "$INSTALL_DIR/memoria"
+if [ -d "$INSTALL_DIR/memoria" ]; then
+  error "Install destination is a directory: $INSTALL_DIR/memoria"
+  exit 1
+fi
+# Stage on the destination filesystem so the final rename replaces the
+# executable only after the complete replacement is ready.
+STAGE_DIR=$($SUDO mktemp -d "$INSTALL_DIR/.memoria-install.XXXXXXXX")
+$SUDO cp "$TMP/memoria" "$STAGE_DIR/memoria"
+$SUDO chmod +x "$STAGE_DIR/memoria"
+$SUDO mv -f "$STAGE_DIR/memoria" "$INSTALL_DIR/memoria"
 
 printf '\n'
 ok "Installed ${GREEN}memoria${NC} to ${GREEN}${INSTALL_DIR}/memoria${NC}"
