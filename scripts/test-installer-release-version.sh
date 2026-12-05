@@ -17,7 +17,9 @@ cat > "$work/curl" <<'CURL'
 echo download >> "$ATTEMPTS"
 exit 1
 CURL
-chmod +x "$work/memoria" "$work/curl"
+# install.ps1 looks for memoria.exe inside an explicit -Dir; pwsh on Unix runs it via its shebang.
+cp "$work/memoria" "$work/memoria.exe"
+chmod +x "$work/memoria" "$work/memoria.exe" "$work/curl"
 cat > "$work/run.ps1" <<'PS'
 function Invoke-WebRequest {
     Add-Content $env:ATTEMPTS 'download'
