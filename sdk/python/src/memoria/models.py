@@ -30,9 +30,9 @@ def _require_object(d: Any, what: str) -> dict[str, Any]:
     return d
 
 
-def _parse_dt(value: str | None) -> datetime | None:
+def _parse_dt(value: object) -> datetime | None:
     """Parse an ISO-8601 / RFC-3339 string to a timezone-aware datetime, or return None."""
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
     try:
         # Python 3.10 accepts only 3 or 6 fractional digits, while the API's
@@ -75,13 +75,32 @@ class Memory:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Memory:
         d = _require_object(d, "memory")
+        is_active = d.get("is_active", True)
+        if not isinstance(is_active, bool):
+            raise MemoriaResponseError("Invalid memory response: is_active must be a boolean")
+        memory_id = d.get("memory_id")
+        if not isinstance(memory_id, str) or not memory_id.strip():
+            raise MemoriaResponseError("Invalid memory response: expected a non-empty memory_id")
+        content = d.get("content")
+        if not isinstance(content, str):
+            raise MemoriaResponseError("Invalid memory response: expected string content")
+        raw_confidence = d.get("initial_confidence", 0.65)
+        error = "Invalid memory response: initial_confidence must be a finite number from 0 to 1"
+        if isinstance(raw_confidence, bool):
+            raise MemoriaResponseError(error)
+        try:
+            confidence = float(raw_confidence)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise MemoriaResponseError(error) from exc
+        if not 0 <= confidence <= 1:
+            raise MemoriaResponseError(error)
         return cls(
-            memory_id=d["memory_id"],
-            content=d["content"],
+            memory_id=memory_id,
+            content=content,
             memory_type=d.get("memory_type", "semantic"),
             trust_tier=d.get("trust_tier", "T3"),
-            initial_confidence=float(d.get("initial_confidence", 0.65)),
-            is_active=bool(d.get("is_active", True)),
+            initial_confidence=confidence,
+            is_active=is_active,
             user_id=d.get("user_id", ""),
             author_id=d.get("author_id"),
             subject_id=d.get("subject_id"),
@@ -107,8 +126,15 @@ class MemoryPage:
             raise MemoriaResponseError(
                 "Invalid memory page: expected an object with an items array"
             )
+        next_cursor = d.get("next_cursor")
+        if next_cursor is not None and (
+            not isinstance(next_cursor, str) or not next_cursor
+        ):
+            raise MemoriaResponseError(
+                "Invalid memory page: next_cursor must be a non-empty string or null"
+            )
         items = [Memory.from_dict(m) for m in d["items"]]
-        return cls(items=items, next_cursor=d.get("next_cursor"))
+        return cls(items=items, next_cursor=next_cursor)
 
 
 @dataclass
@@ -124,7 +150,16 @@ class RetrieveResult:
         if isinstance(d, list):
             return cls(items=[Memory.from_dict(m) for m in d])
         d = _require_object(d, "retrieve")
-        results = d.get("results", d.get("items", []))
+        if "results" in d:
+            results = d["results"]
+        elif "items" in d:
+            results = d["items"]
+        else:
+            results = None
+        if not isinstance(results, list):
+            raise MemoriaResponseError(
+                "Invalid retrieve response: expected a results or items array"
+            )
         return cls(
             items=[Memory.from_dict(m) for m in results],
             explain=d.get("explain"),
@@ -142,8 +177,11 @@ class PurgeResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> PurgeResult:
         d = _require_object(d, "purge")
+        count = d.get("purged")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise MemoriaResponseError("purged must be a non-negative integer")
         return cls(
-            purged=int(d.get("purged", 0)),
+            purged=count,
             snapshot_name=d.get("snapshot_name"),
             warning=d.get("warning"),
         )
@@ -309,4 +347,6 @@ class ObserveResult:
                 "Invalid observe response: memories must be an array, "
                 f"got {type(memories).__name__}"
             )
+        if any(not isinstance(memory, dict) for memory in memories):
+            raise MemoriaResponseError("Invalid observe response: each memory must be an object")
         return cls(memories=list(memories), warning=d.get("warning"))
