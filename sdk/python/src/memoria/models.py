@@ -195,6 +195,8 @@ class Snapshot:
     created_at: datetime | None = None
     description: str | None = None
 
+    memory_count: int | None = None
+
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Snapshot:
         d = _require_object(d, "snapshot")
@@ -202,6 +204,7 @@ class Snapshot:
             name=d["name"],
             created_at=_parse_dt(d.get("created_at")),
             description=d.get("description"),
+            memory_count=d.get("memory_count"),
         )
 
 
@@ -216,11 +219,24 @@ class Branch:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Branch:
         d = _require_object(d, "branch")
+        active = d.get("active", False)
+        if not isinstance(active, bool):
+            raise MemoriaResponseError("Invalid branch response: active must be a boolean")
         return cls(
             name=d["name"],
-            active=bool(d.get("active", False)),
+            active=active,
             created_at=_parse_dt(d.get("created_at")),
         )
+
+
+def _parse_apply_ids(data: dict[str, Any], field_name: str) -> list[str]:
+    """Parse a branch apply receipt without coercing malformed JSON to IDs."""
+    value = data.get(field_name)
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise MemoriaResponseError(
+            f"Invalid branch apply response: {field_name} must be an array of strings"
+        )
+    return value.copy()
 
 
 @dataclass
@@ -240,14 +256,14 @@ class ApplyResult:
     def from_dict(cls, d: dict[str, Any]) -> ApplyResult:
         d = _require_object(d, "branch apply")
         return cls(
-            applied_adds=list(d.get("applied_adds", [])),
-            applied_updates=list(d.get("applied_updates", [])),
-            applied_removes=list(d.get("applied_removes", [])),
-            applied_conflicts=list(d.get("applied_conflicts", [])),
-            skipped_adds=list(d.get("skipped_adds", [])),
-            skipped_updates=list(d.get("skipped_updates", [])),
-            skipped_removes=list(d.get("skipped_removes", [])),
-            skipped_conflicts=list(d.get("skipped_conflicts", [])),
+            applied_adds=_parse_apply_ids(d, "applied_adds"),
+            applied_updates=_parse_apply_ids(d, "applied_updates"),
+            applied_removes=_parse_apply_ids(d, "applied_removes"),
+            applied_conflicts=_parse_apply_ids(d, "applied_conflicts"),
+            skipped_adds=_parse_apply_ids(d, "skipped_adds"),
+            skipped_updates=_parse_apply_ids(d, "skipped_updates"),
+            skipped_removes=_parse_apply_ids(d, "skipped_removes"),
+            skipped_conflicts=_parse_apply_ids(d, "skipped_conflicts"),
         )
 
 
@@ -262,11 +278,16 @@ class Profile:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Profile:
         d = _require_object(d, "profile")
-        return cls(
-            user_id=d.get("user_id", ""),
-            profile=d.get("profile", ""),
-            stats=d.get("stats", {}),
-        )
+        user_id = d.get("user_id")
+        profile = d.get("profile")
+        stats = d.get("stats", {})
+        if not isinstance(user_id, str) or not user_id:
+            raise MemoriaResponseError("Invalid profile response: expected a non-empty user_id")
+        if not isinstance(profile, str):
+            raise MemoriaResponseError("Invalid profile response: expected profile text")
+        if not isinstance(stats, dict):
+            raise MemoriaResponseError("Invalid profile response: expected a stats object")
+        return cls(user_id=user_id, profile=profile, stats=stats)
 
 
 @dataclass
@@ -304,9 +325,20 @@ class GovernanceResult:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> GovernanceResult:
         d = _require_object(d, "governance")
+        skipped = d.get("skipped", False)
+        if not isinstance(skipped, bool):
+            raise MemoriaResponseError("Invalid governance response: skipped must be a boolean")
+        remaining = d.get("cooldown_remaining_s")
+        if (skipped or remaining is not None) and (type(remaining) is not int or remaining < 0):
+            raise MemoriaResponseError(
+                "Invalid governance response: cooldown_remaining_s must be a non-negative integer"
+            )
+        warnings = d.get("warnings", [])
+        if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
+            raise MemoriaResponseError("Invalid governance response: warnings must be an array of strings")
         return cls(
-            skipped=bool(d.get("skipped", False)),
-            cooldown_remaining_s=d.get("cooldown_remaining_s"),
+            skipped=skipped,
+            cooldown_remaining_s=remaining,
             quarantined=int(d.get("quarantined", 0)),
             cleaned_stale=int(d.get("cleaned_stale", 0)),
             orphan_graph_cleaned=int(d.get("orphan_graph_cleaned", 0)),
@@ -315,7 +347,7 @@ class GovernanceResult:
             orphaned_scenes=int(d.get("orphaned_scenes", 0)),
             promoted=int(d.get("promoted", 0)),
             demoted=int(d.get("demoted", 0)),
-            warnings=list(d.get("warnings", [])),
+            warnings=list(warnings),
             decision_count=int(d.get("decision_count", 0)),
             scenes_created=int(d.get("scenes_created", 0)),
             candidates_found=int(d.get("candidates_found", 0)),

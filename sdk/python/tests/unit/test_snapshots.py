@@ -84,3 +84,14 @@ async def test_async_delete_empty_prefix_raises_without_request(
         with pytest.raises(MemoriaValidationError, match="prefix must not be empty"):
             await client.snapshots.delete(prefix=prefix)
     assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize("fields, expected", [
+    ({"memory_count": 4}, 4),
+    ({"memory_count": 0}, 0),
+    ({"memory_count": None}, None),
+    ({}, None),
+])
+def test_snapshot_list_preserves_count(httpx_mock, client, fields, expected):
+    httpx_mock.add_response(json={"snapshots": [{"name": "backup", **fields}]})
+    assert client.snapshots.list()[0].memory_count == expected
