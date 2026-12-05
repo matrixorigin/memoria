@@ -335,7 +335,9 @@ class GovernanceResult:
             )
         warnings = d.get("warnings", [])
         if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
-            raise MemoriaResponseError("Invalid governance response: warnings must be an array of strings")
+            raise MemoriaResponseError(
+                "Invalid governance response: warnings must be an array of strings"
+            )
         return cls(
             skipped=skipped,
             cooldown_remaining_s=remaining,
