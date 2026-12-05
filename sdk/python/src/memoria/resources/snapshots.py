@@ -6,7 +6,7 @@ import builtins
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from ..exceptions import MemoriaConnectionError, MemoriaValidationError
+from ..exceptions import MemoriaConnectionError, MemoriaResponseError, MemoriaValidationError
 from ..models import Snapshot
 
 if TYPE_CHECKING:
@@ -30,6 +30,23 @@ def _validate_delete_prefix(prefix: str | None) -> None:
     # therefore matches every visible snapshot instead of acting as a no-op.
     if prefix is not None and not prefix.strip():
         raise MemoriaValidationError("delete: prefix must not be empty")
+
+
+def _parse_created_snapshot(data: Any) -> Snapshot:
+    if isinstance(data, dict):
+        name = data.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise MemoriaResponseError(
+                "Invalid snapshot creation response: expected a non-blank name"
+            )
+    return Snapshot.from_dict(data)
+
+
+def _snapshot_page_params(limit: int, offset: int) -> dict[str, int]:
+    for name, value in (("limit", limit), ("offset", offset)):
+        if isinstance(value, bool) or not isinstance(value, int) or not -2**63 <= value < 2**63:
+            raise MemoriaValidationError(f"snapshot list: {name} must be a signed 64-bit integer")
+    return {"limit": limit, "offset": offset}
 
 
 def _parse_snapshot_list(data: Any) -> builtins.list[Snapshot]:
@@ -72,10 +89,22 @@ class SnapshotsResource:
     def create(self, name: str, *, description: str | None = None) -> Snapshot:
         body = _strip_none({"name": name, "description": description})
         data = self._client._request("POST", "/v1/snapshots", json=body)
-        return Snapshot.from_dict(data)
+        return _parse_created_snapshot(data)
 
-    def list(self, *, limit: int = 20, offset: int = 0) -> list[Snapshot]:
-        params = {"limit": limit, "offset": offset}
+    def list(
+        self,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        include_safety: bool | None = None,
+        resolve_memory_counts: bool | None = None,
+    ) -> list[Snapshot]:
+        """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
+        params = _strip_none({
+            **_snapshot_page_params(limit, offset),
+            "include_safety": include_safety,
+            "resolve_memory_counts": resolve_memory_counts,
+        })
         data = self._client._request("GET", "/v1/snapshots", params=params)
         return _parse_snapshot_list(data)
 
@@ -130,10 +159,22 @@ class AsyncSnapshotsResource:
     async def create(self, name: str, *, description: str | None = None) -> Snapshot:
         body = _strip_none({"name": name, "description": description})
         data = await self._client._arequest("POST", "/v1/snapshots", json=body)
-        return Snapshot.from_dict(data)
+        return _parse_created_snapshot(data)
 
-    async def list(self, *, limit: int = 20, offset: int = 0) -> list[Snapshot]:
-        params = {"limit": limit, "offset": offset}
+    async def list(
+        self,
+        *,
+        limit: int = 20,
+        offset: int = 0,
+        include_safety: bool | None = None,
+        resolve_memory_counts: bool | None = None,
+    ) -> list[Snapshot]:
+        """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
+        params = _strip_none({
+            **_snapshot_page_params(limit, offset),
+            "include_safety": include_safety,
+            "resolve_memory_counts": resolve_memory_counts,
+        })
         data = await self._client._arequest("GET", "/v1/snapshots", params=params)
         return _parse_snapshot_list(data)
 

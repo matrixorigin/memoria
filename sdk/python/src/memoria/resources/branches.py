@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import builtins
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from ..exceptions import MemoriaConnectionError
-from ..models import ApplyResult, Branch
+from ..exceptions import MemoriaConnectionError, MemoriaResponseError
+from ..models import ApplyResult, Branch, _require_object
 
 if TYPE_CHECKING:
     from .._http import _HttpTransport
@@ -37,6 +37,18 @@ def _branch_creation_response(data: Any, name: str) -> Branch:
     raise MemoriaConnectionError("Invalid branch creation response")
 
 
+def _parse_branch_list(data: Any) -> list[Branch]:
+    if isinstance(data, dict):
+        if "branches" not in data:
+            raise MemoriaResponseError("Invalid branch list: missing branches field")
+        data = data["branches"]
+    if data is None:  # No content or a legacy null list.
+        return []
+    if not isinstance(data, list):
+        raise MemoriaResponseError("Invalid branch list: expected an array")
+    return [Branch.from_dict(item) for item in data]
+
+
 class BranchesResource:
     def __init__(self, client: _HttpTransport) -> None:
         self._client = client
@@ -47,19 +59,15 @@ class BranchesResource:
 
     def list(self) -> list[Branch]:
         data = self._client._request("GET", "/v1/branches")
-        # Server returns {"branches": [...], "result": "..."}, not a plain list
-        if isinstance(data, dict):
-            items = data.get("branches", [])
-        else:
-            items = data
-        return [Branch.from_dict(b) for b in (items if items is not None else [])]
+        return _parse_branch_list(data)
 
     def checkout(self, name: str) -> None:
         self._client._request("POST", _branch_path(name, "/checkout"), json={})
 
     def diff(self, name: str) -> dict[str, Any]:
         """Return high-level diff statistics (no pagination)."""
-        return cast(dict[str, Any], self._client._request("GET", _branch_path(name, "/diff")))
+        data = self._client._request("GET", _branch_path(name, "/diff"))
+        return _require_object(data, "branch diff")
 
     def diff_items(
         self,
@@ -70,10 +78,8 @@ class BranchesResource:
     ) -> dict[str, Any]:
         """Return per-entry diff with optional pagination."""
         params = _strip_none({"limit": limit, "cursor": cursor})
-        return cast(
-            dict[str, Any],
-            self._client._request("GET", _branch_path(name, "/diff-items"), params=params),
-        )
+        data = self._client._request("GET", _branch_path(name, "/diff-items"), params=params)
+        return _require_object(data, "branch diff-items")
 
     def merge(self, name: str, *, strategy: str = "accept") -> None:
         self._client._request("POST", _branch_path(name, "/merge"), json={"strategy": strategy})
@@ -123,9 +129,11 @@ class BranchesResource:
                 "dry_run": dry_run,
             }
         )
-        return cast(
-            dict[str, Any],
-            self._client._request("POST", _branch_path(name, "/pick"), json=body),
+        return _require_object(
+            self._client._request(
+                "POST", _branch_path(name, "/pick"), json=body, idempotent=dry_run is not None
+            ),
+            "branch pick",
         )
 
 
@@ -139,20 +147,14 @@ class AsyncBranchesResource:
 
     async def list(self) -> list[Branch]:
         data = await self._client._arequest("GET", "/v1/branches")
-        # Server returns {"branches": [...], "result": "..."}, not a plain list
-        if isinstance(data, dict):
-            items = data.get("branches", [])
-        else:
-            items = data
-        return [Branch.from_dict(b) for b in (items if items is not None else [])]
+        return _parse_branch_list(data)
 
     async def checkout(self, name: str) -> None:
         await self._client._arequest("POST", _branch_path(name, "/checkout"), json={})
 
     async def diff(self, name: str) -> dict[str, Any]:
-        return cast(
-            dict[str, Any], await self._client._arequest("GET", _branch_path(name, "/diff"))
-        )
+        data = await self._client._arequest("GET", _branch_path(name, "/diff"))
+        return _require_object(data, "branch diff")
 
     async def diff_items(
         self,
@@ -162,10 +164,8 @@ class AsyncBranchesResource:
         cursor: str | None = None,
     ) -> dict[str, Any]:
         params = _strip_none({"limit": limit, "cursor": cursor})
-        return cast(
-            dict[str, Any],
-            await self._client._arequest("GET", _branch_path(name, "/diff-items"), params=params),
-        )
+        data = await self._client._arequest("GET", _branch_path(name, "/diff-items"), params=params)
+        return _require_object(data, "branch diff-items")
 
     async def merge(self, name: str, *, strategy: str = "accept") -> None:
         await self._client._arequest(
@@ -214,8 +214,10 @@ class AsyncBranchesResource:
                 "dry_run": dry_run,
             }
         )
-        return cast(
-            dict[str, Any],
-            await self._client._arequest("POST", _branch_path(name, "/pick"), json=body),
+        return _require_object(
+            await self._client._arequest(
+                "POST", _branch_path(name, "/pick"), json=body, idempotent=dry_run is not None
+            ),
+            "branch pick",
         )
 
