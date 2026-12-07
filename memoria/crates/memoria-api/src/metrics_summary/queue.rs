@@ -859,7 +859,17 @@ mod tests {
 
         let started = Instant::now();
         drop(held);
-        let write_until = started + Duration::from_millis(500);
+        // Let the worker observe the free connection before the writer starts
+        // competing for it on every tick. Sustained saturation may skip all ticks.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while manager.refresh_stats().claim_passes_total == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("worker should resume after the shared connection is released");
+
+        let write_until = Instant::now() + Duration::from_millis(500);
         while Instant::now() < write_until {
             manager
                 .mark_user_dirty("writer", DirtyMask::MEMORY)
