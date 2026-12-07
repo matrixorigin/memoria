@@ -1,0 +1,549 @@
+use super::{
+    db_err, ClaimedUser, DirtyMask, MetricsSummaryManager, RollupEntry, FAMILY_REGISTRY,
+    ROLLUP_FLUSH_CHUNK_ROWS,
+};
+use chrono::{NaiveDateTime, TimeDelta, Utc};
+use memoria_core::MemoriaError;
+use sqlx::{MySql, QueryBuilder, Row, Transaction};
+use std::collections::{BTreeMap, BTreeSet};
+
+const CLAIM_LEASE: TimeDelta = TimeDelta::seconds(120);
+const FAILURE_RETRY_MIN: i64 = 5;
+const FAILURE_RETRY_MAX: i64 = 300;
+
+struct StateRow {
+    user_id: String,
+    pending_mask: u64,
+    has_pending: bool,
+    version: u64,
+    eligible_at: NaiveDateTime,
+    token: Option<String>,
+    expires_at: Option<NaiveDateTime>,
+    last_error_at: Option<NaiveDateTime>,
+}
+
+impl StateRow {
+    fn has_live_claim(&self, now: NaiveDateTime) -> bool {
+        self.expires_at.is_some_and(|expiry| expiry > now)
+    }
+}
+
+impl MetricsSummaryManager {
+    pub(super) async fn claim_batch(&self) -> Result<Vec<ClaimedUser>, MemoriaError> {
+        let limit = self.effective_batch_size();
+        let now = Utc::now().naive_utc();
+        let candidates = sqlx::query_scalar::<_, String>(
+            r#"SELECT s.user_id FROM mem_metrics_user_state s
+               INNER JOIN mem_user_registry r ON s.user_id = r.user_id
+               WHERE r.status = 'active' AND s.has_pending = 1 AND s.next_eligible_at <= ?
+                 AND (s.claim_expires_at IS NULL OR s.claim_expires_at <= ?)
+               ORDER BY s.next_eligible_at, s.user_id LIMIT ?"#,
+        )
+        .bind(now)
+        .bind(now)
+        .bind(limit as i64)
+        .fetch_all(&self.shared_pool)
+        .await
+        .map_err(db_err)?;
+        self.claim_users(candidates).await
+    }
+
+    pub(super) async fn claim_users(
+        &self,
+        mut candidates: Vec<String>,
+    ) -> Result<Vec<ClaimedUser>, MemoriaError> {
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut tx = self.shared_pool.begin().await.map_err(db_err)?;
+        let active = lock_active_users(&mut tx, &candidates).await?;
+        let rows = lock_state(&mut tx, &active).await?;
+        let now = Utc::now().naive_utc();
+        let token = uuid::Uuid::new_v4().to_string();
+
+        // A legacy table can have multiple physical rows per user. Claim the
+        // logical user only if none of its rows has a current lease.
+        let mut blocked = BTreeSet::new();
+        let mut due = BTreeSet::new();
+        let mut users = BTreeMap::<String, ClaimedUser>::new();
+        for row in rows {
+            if row.has_live_claim(now) {
+                blocked.insert(row.user_id.clone());
+            }
+            if row.has_pending && row.eligible_at <= now {
+                due.insert(row.user_id.clone());
+            }
+            let user = users
+                .entry(row.user_id.clone())
+                .or_insert_with(|| ClaimedUser {
+                    user_id: row.user_id,
+                    claimed_version: 0,
+                    claimed_mask: 0,
+                    token: token.clone(),
+                });
+            user.claimed_version = user.claimed_version.max(row.version);
+            user.claimed_mask |= row.pending_mask;
+        }
+        let claimed: Vec<_> = users
+            .into_values()
+            .filter(|user| due.contains(&user.user_id) && !blocked.contains(&user.user_id))
+            .collect();
+        if !claimed.is_empty() {
+            // The registry and state rows are locked until commit, so the
+            // eligibility decision and returned work match this update.
+            let mut query = QueryBuilder::new("UPDATE mem_metrics_user_state SET claim_token = ");
+            query
+                .push_bind(&token)
+                .push(", claim_expires_at = ")
+                .push_bind(now + CLAIM_LEASE)
+                .push(", updated_at = ")
+                .push_bind(now)
+                .push(" WHERE user_id IN (");
+            let mut ids = query.separated(", ");
+            for user in &claimed {
+                ids.push_bind(&user.user_id);
+            }
+            ids.push_unseparated(")");
+            query.build().execute(&mut *tx).await.map_err(db_err)?;
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(claimed)
+    }
+
+    pub(super) async fn publish_rollups(
+        &self,
+        user: &ClaimedUser,
+        entries: &[RollupEntry],
+    ) -> Result<bool, MemoriaError> {
+        let ids = std::slice::from_ref(&user.user_id);
+        let mut tx = self.shared_pool.begin().await.map_err(db_err)?;
+        let active = lock_active_users(&mut tx, ids).await?;
+        let rows = lock_state(&mut tx, &active).await?;
+        let now = Utc::now().naive_utc();
+        if !owns_claim(&rows, user, now) {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(false);
+        }
+
+        let mask = DirtyMask(user.claimed_mask);
+        let families: Vec<_> = FAMILY_REGISTRY
+            .iter()
+            .filter(|family| mask.contains(family.trigger))
+            .map(|family| family.family)
+            .collect();
+        if !families.is_empty() {
+            let mut query =
+                QueryBuilder::new("DELETE FROM mem_metrics_user_rollups WHERE user_id = ");
+            query.push_bind(&user.user_id).push(" AND family IN (");
+            let mut names = query.separated(", ");
+            for family in families {
+                names.push_bind(family);
+            }
+            names.push_unseparated(")");
+            query.build().execute(&mut *tx).await.map_err(db_err)?;
+        }
+
+        for chunk in entries.chunks(ROLLUP_FLUSH_CHUNK_ROWS) {
+            let mut query = QueryBuilder::new(
+                "INSERT INTO mem_metrics_user_rollups (user_id, family, bucket, value, refreshed_version, updated_at) ",
+            );
+            query.push_values(chunk, |mut values, entry| {
+                values
+                    .push_bind(&user.user_id)
+                    .push_bind(entry.family)
+                    .push_bind(&entry.bucket)
+                    .push_bind(entry.value)
+                    .push_bind(user.claimed_version)
+                    .push_bind(now);
+            });
+            if let Err(error) = query.build().execute(&mut *tx).await {
+                tx.rollback().await.map_err(db_err)?;
+                return Err(db_err(error));
+            }
+        }
+
+        let version = rows.iter().map(|row| row.version).max().unwrap_or_default();
+        let mut pending = rows.iter().fold(0, |mask, row| mask | row.pending_mask);
+        if version == user.claimed_version {
+            pending &= !user.claimed_mask;
+        }
+        sqlx::query(
+            r#"UPDATE mem_metrics_user_state SET
+                   pending_mask = ?, has_pending = ?, last_refreshed_version = ?,
+                   refreshed_at = ?, last_error_kind = NULL, last_error_at = NULL,
+                   claim_token = NULL, claim_expires_at = NULL, updated_at = ?
+               WHERE user_id = ? AND claim_token = ?"#,
+        )
+        .bind(pending)
+        .bind(pending != 0)
+        .bind(user.claimed_version)
+        .bind(now)
+        .bind(now)
+        .bind(&user.user_id)
+        .bind(&user.token)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+
+    pub(super) async fn record_user_error(
+        &self,
+        user: &ClaimedUser,
+        error_kind: &str,
+    ) -> Result<bool, MemoriaError> {
+        let ids = std::slice::from_ref(&user.user_id);
+        let mut tx = self.shared_pool.begin().await.map_err(db_err)?;
+        let active = lock_active_users(&mut tx, ids).await?;
+        let rows = lock_state(&mut tx, &active).await?;
+        let now = Utc::now().naive_utc();
+        if !owns_claim(&rows, user, now) {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(false);
+        }
+        // Reuse the persisted retry window. The foreground dirty path
+        // preserves that window when an error is outstanding.
+        let previous = rows
+            .iter()
+            .filter_map(|row| row.last_error_at.map(|last| row.eligible_at - last))
+            .max()
+            .unwrap_or_default();
+        let jitter = i64::from(uuid::Uuid::new_v4().as_bytes()[0]);
+        let next = now + retry_delay(previous, jitter);
+        sqlx::query(
+            r#"UPDATE mem_metrics_user_state SET
+                   last_error_kind = ?, last_error_at = ?,
+                   next_eligible_at = GREATEST(next_eligible_at, ?),
+                   claim_token = NULL, claim_expires_at = NULL, updated_at = ?
+               WHERE user_id = ? AND claim_token = ?"#,
+        )
+        .bind(error_kind)
+        .bind(now)
+        .bind(next)
+        .bind(now)
+        .bind(&user.user_id)
+        .bind(&user.token)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(true)
+    }
+}
+
+fn retry_delay(previous: TimeDelta, jitter: i64) -> TimeDelta {
+    let base = previous
+        .num_seconds()
+        .saturating_mul(2)
+        .clamp(FAILURE_RETRY_MIN, FAILURE_RETRY_MAX);
+    TimeDelta::seconds((base + jitter % (base / 4 + 1)).min(FAILURE_RETRY_MAX))
+}
+
+fn owns_claim(rows: &[StateRow], user: &ClaimedUser, now: NaiveDateTime) -> bool {
+    !rows.is_empty()
+        && rows
+            .iter()
+            .all(|row| row.token.as_deref() == Some(user.token.as_str()) && row.has_live_claim(now))
+}
+
+// Same lock order as mark_user_dirty. Acquiring the registry lock first
+// also prevents a concurrent deactivation from changing eligibility mid-write.
+async fn lock_active_users(
+    tx: &mut Transaction<'_, MySql>,
+    users: &[String],
+) -> Result<Vec<String>, MemoriaError> {
+    let mut query = QueryBuilder::new(
+        "SELECT user_id FROM mem_user_registry WHERE status = 'active' AND user_id IN (",
+    );
+    let mut ids = query.separated(", ");
+    for user in users {
+        ids.push_bind(user);
+    }
+    ids.push_unseparated(") ORDER BY user_id FOR UPDATE");
+    query
+        .build_query_scalar()
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db_err)
+}
+
+async fn lock_state(
+    tx: &mut Transaction<'_, MySql>,
+    users: &[String],
+) -> Result<Vec<StateRow>, MemoriaError> {
+    if users.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut query = QueryBuilder::new(
+        "SELECT user_id, pending_mask, has_pending, change_version, next_eligible_at, \
+         claim_token, claim_expires_at, last_error_at FROM mem_metrics_user_state WHERE user_id IN (",
+    );
+    let mut ids = query.separated(", ");
+    for user in users {
+        ids.push_bind(user);
+    }
+    ids.push_unseparated(") FOR UPDATE");
+    let rows = query.build().fetch_all(&mut **tx).await.map_err(db_err)?;
+    rows.into_iter()
+        .map(|row| {
+            let unsigned = |column| {
+                row.try_get::<u64, _>(column)
+                    .or_else(|_| row.try_get::<i64, _>(column).map(|value| value as u64))
+            };
+            Ok(StateRow {
+                user_id: row.try_get("user_id")?,
+                pending_mask: unsigned("pending_mask")?,
+                has_pending: row.try_get("has_pending")?,
+                version: unsigned("change_version")?,
+                eligible_at: row.try_get("next_eligible_at")?,
+                token: row.try_get("claim_token")?,
+                expires_at: row.try_get("claim_expires_at")?,
+                last_error_at: row.try_get("last_error_at")?,
+            })
+        })
+        .collect::<Result<_, sqlx::Error>>()
+        .map_err(db_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delay_grows_and_is_bounded() {
+        assert_eq!(retry_delay(TimeDelta::zero(), 0), TimeDelta::seconds(5));
+        assert!(retry_delay(TimeDelta::seconds(5), 3) >= TimeDelta::seconds(10));
+        assert_eq!(
+            retry_delay(TimeDelta::seconds(300), 255),
+            TimeDelta::seconds(300)
+        );
+    }
+
+    async fn database_fixture() -> Option<(
+        MetricsSummaryManager,
+        memoria_test_utils::MultiDbTestContext,
+    )> {
+        let url = std::env::var("DATABASE_URL").ok()?;
+        let context =
+            memoria_test_utils::MultiDbTestContext::new(&url, "metrics_queue", 4, None, None).await;
+        let mut manager = MetricsSummaryManager::new(
+            context.service(),
+            context.shared_pool(),
+            Default::default(),
+        );
+        manager.refresh_debounce = std::time::Duration::ZERO;
+        manager.ensure_schema().await.unwrap();
+        Some((manager, context))
+    }
+
+    async fn seed_pending(manager: &MetricsSummaryManager, user: &str, status: &str) {
+        sqlx::query(
+            "INSERT INTO mem_user_registry (user_id, db_name, status, created_at, updated_at) \
+             VALUES (?, ?, ?, NOW(), NOW())",
+        )
+        .bind(user)
+        .bind(format!("test_{user}"))
+        .bind(status)
+        .execute(&manager.shared_pool)
+        .await
+        .unwrap();
+        manager
+            .mark_user_dirty(user, DirtyMask::MEMORY)
+            .await
+            .unwrap();
+    }
+
+    async fn expire_claim(manager: &MetricsSummaryManager, user: &str) {
+        sqlx::query("UPDATE mem_metrics_user_state SET claim_expires_at = ? WHERE user_id = ?")
+            .bind(Utc::now().naive_utc() - TimeDelta::seconds(1))
+            .bind(user)
+            .execute(&manager.shared_pool)
+            .await
+            .unwrap();
+    }
+
+    fn memory_total(value: i64) -> RollupEntry {
+        RollupEntry {
+            family: "memory_total",
+            bucket: "__total__".into(),
+            value,
+        }
+    }
+
+    #[tokio::test]
+    async fn database_claims_fence_stale_workers_and_retry_failures() {
+        let Some((manager, _context)) = database_fixture().await else {
+            eprintln!("skipping database regression without DATABASE_URL");
+            return;
+        };
+        seed_pending(&manager, "active", "active").await;
+        seed_pending(&manager, "inactive", "inactive").await;
+        let pool = &manager.shared_pool;
+        sqlx::query(
+            "INSERT INTO mem_metrics_user_rollups (user_id, family, bucket, value, refreshed_version, updated_at)              VALUES ('active', 'feedback_signal', 'useful', 9, 0, NOW())",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let (first, second) = tokio::join!(
+            manager.claim_users(vec!["active".into(), "inactive".into()]),
+            manager.claim_users(vec!["active".into(), "inactive".into()]),
+        );
+        let mut claimed = first.unwrap();
+        claimed.extend(second.unwrap());
+        assert_eq!(claimed.len(), 1);
+        let old = claimed.pop().unwrap();
+        assert_eq!(old.user_id, "active");
+        assert!(manager.claim_batch().await.unwrap().is_empty());
+
+        expire_claim(&manager, "active").await;
+        let winner = manager.claim_batch().await.unwrap().pop().unwrap();
+        assert_ne!(old.token, winner.token);
+        assert!(!manager
+            .publish_rollups(&old, &[memory_total(11)])
+            .await
+            .unwrap());
+        assert!(!manager.record_user_error(&old, "stale").await.unwrap());
+
+        // A concurrent mutation must survive publication of the older snapshot.
+        manager
+            .mark_user_dirty("active", DirtyMask::MEMORY)
+            .await
+            .unwrap();
+        assert!(manager
+            .publish_rollups(&winner, &[memory_total(22)])
+            .await
+            .unwrap());
+        let current = manager.claim_batch().await.unwrap().pop().unwrap();
+        assert!(current.claimed_version > winner.claimed_version);
+
+        // The old row was already deleted inside the transaction when an
+        // INSERT with duplicate primary keys fails. It must remain visible.
+        assert!(manager
+            .publish_rollups(&current, &[memory_total(33), memory_total(44)])
+            .await
+            .is_err());
+        let summary = sqlx::query_scalar::<_, i64>(
+            "SELECT value FROM mem_metrics_user_rollups WHERE user_id = 'active' AND family = 'memory_total'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(summary, 22);
+
+        assert!(manager
+            .record_user_error(&current, "publish_failed")
+            .await
+            .unwrap());
+        manager
+            .mark_user_dirty("active", DirtyMask::MEMORY)
+            .await
+            .unwrap();
+        assert!(manager.claim_batch().await.unwrap().is_empty());
+        let retry_at = sqlx::query_scalar::<_, NaiveDateTime>(
+            "SELECT next_eligible_at FROM mem_metrics_user_state WHERE user_id = 'active'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(retry_at > Utc::now().naive_utc());
+
+        // Simulate the retry becoming due and check that a committed refresh
+        // clears the previous failure.
+        sqlx::query(
+            "UPDATE mem_metrics_user_state SET next_eligible_at = ? WHERE user_id = 'active'",
+        )
+        .bind(Utc::now().naive_utc() - TimeDelta::seconds(1))
+        .execute(pool)
+        .await
+        .unwrap();
+        let retried = manager.claim_batch().await.unwrap().pop().unwrap();
+        assert!(manager
+            .publish_rollups(&retried, &[memory_total(55)])
+            .await
+            .unwrap());
+        assert!(manager.claim_batch().await.unwrap().is_empty());
+        let error = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT last_error_kind FROM mem_metrics_user_state WHERE user_id = 'active'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(error, None);
+        let feedback = sqlx::query_scalar::<_, i64>(
+            "SELECT value FROM mem_metrics_user_rollups WHERE user_id = 'active' AND family = 'feedback_signal'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(feedback, 9);
+
+        let router = manager.service.db_router.as_ref().unwrap();
+        assert!(router
+            .active_user_store("inactive")
+            .await
+            .unwrap()
+            .is_none());
+        let status = sqlx::query_scalar::<_, String>(
+            "SELECT status FROM mem_user_registry WHERE user_id = 'inactive'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "inactive");
+    }
+
+    #[tokio::test]
+    async fn database_dirty_writes_do_not_bypass_claim_or_bootstrap_cadence() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let Some((mut manager, context)) = database_fixture().await else {
+            eprintln!("skipping database regression without DATABASE_URL");
+            return;
+        };
+        manager.refresh_interval = Duration::from_millis(100);
+        manager.refresh_debounce = Duration::from_secs(30);
+        manager.shared_pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(1)
+            .connect(context.shared_db_url())
+            .await
+            .unwrap();
+        seed_pending(&manager, "writer", "active").await;
+        let held = manager.shared_pool.acquire().await.unwrap();
+        let manager = Arc::new(manager);
+        let (shutdown, receiver) = tokio::sync::watch::channel(());
+        let worker = manager.clone().spawn(receiver);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !manager.refresh_stats().pool_backoff_active {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(manager.refresh_stats().claim_passes_total, 0);
+        assert_eq!(manager.refresh_stats().bootstrap_passes_total, 0);
+
+        let started = Instant::now();
+        drop(held);
+        let write_until = started + Duration::from_millis(500);
+        while Instant::now() < write_until {
+            manager
+                .mark_user_dirty("writer", DirtyMask::MEMORY)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        shutdown.send(()).unwrap();
+        worker.await.unwrap();
+        let stats = manager.refresh_stats();
+        assert_eq!(stats.bootstrap_passes_total, 1);
+        assert!(stats.claim_passes_total >= 1);
+        assert!(u128::from(stats.claim_passes_total) <= 1 + started.elapsed().as_millis() / 100);
+        assert_eq!(stats.publication_attempts_total, 0);
+    }
+}

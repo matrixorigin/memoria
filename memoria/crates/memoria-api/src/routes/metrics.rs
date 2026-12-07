@@ -477,4 +477,32 @@ fn render_summary_health_metrics(
         "memoria_metrics_summary_pool_backoff_active {}\n",
         if refresh.pool_backoff_active { 1 } else { 0 }
     ));
+
+    for (suffix, help, value) in [
+        (
+            "claim_passes_total",
+            "Metrics claim passes started.",
+            refresh.claim_passes_total,
+        ),
+        (
+            "bootstrap_passes_total",
+            "Metrics bootstrap passes started.",
+            refresh.bootstrap_passes_total,
+        ),
+        (
+            "publication_attempts_total",
+            "Metrics rollup publication attempts.",
+            refresh.publication_attempts_total,
+        ),
+        (
+            "lost_claims_total",
+            "Metrics refreshes discarded after losing their claim.",
+            refresh.lost_claims_total,
+        ),
+    ] {
+        let name = format!("memoria_metrics_summary_{suffix}");
+        out.push_str(&format!(
+            "# HELP {name} {help}\n# TYPE {name} counter\n{name} {value}\n"
+        ));
+    }
 }

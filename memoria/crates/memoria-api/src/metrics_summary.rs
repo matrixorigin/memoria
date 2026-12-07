@@ -14,9 +14,9 @@
 //! - The write path (`mark_user_dirty`) serializes per-user state updates via
 //!   `mem_user_registry`, OR-merges the pending mask, and rewrites all matching
 //!   rows to one logical `change_version`.
-//! - The worker claims a batch, computes only the families indicated by the
-//!   mask, flushes rollups per-family in bulk, then updates state with
-//!   version-protected CAS to avoid clearing newly-arrived dirty bits.
+//! - The worker claims a bounded batch of user keys, computes only the families
+//!   indicated by the mask, and commits each user's rollups and state under
+//!   the active lease. A newer dirty version keeps its pending work.
 //! - Connection pools are treated as precious: claim/flush are short
 //!   transactions on the shared pool; user-DB reads use bounded concurrency
 //!   on the global user pool.
@@ -25,8 +25,8 @@
 //!
 //! After switching to multi-db mode, pre-existing active users may have no
 //! state row because `mark_user_dirty()` is only called on writes.  The
-//! worker calls [`MetricsSummaryManager::bootstrap_missing_users`] once per
-//! tick, seeding up to [`BOOTSTRAP_BATCH_SIZE`] users per pass with
+//! worker calls [`MetricsSummaryManager::bootstrap_missing_users`] on a slower
+//! cadence, seeding up to [`BOOTSTRAP_BATCH_SIZE`] users per pass with
 //! `pending_mask = FULL`.  This converges `missing_users_total → 0` without
 //! requiring user writes and without heavy fan-out on startup.
 //!
@@ -51,8 +51,10 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{watch, Notify, RwLock};
+use tokio::sync::{watch, RwLock};
 use tracing::{info, warn};
+
+mod queue;
 
 // ── Configuration bounds ──────────────────────────────────────────────────────
 
@@ -60,6 +62,7 @@ const REFRESH_INTERVAL_MAX_SECS: u64 = 60;
 const REFRESH_DEBOUNCE_MAX_MILLIS: u64 = 30_000;
 const BATCH_SIZE_MAX: u32 = 512;
 const MAX_CONCURRENCY_MAX: usize = 32;
+const BOOTSTRAP_INTERVAL: Duration = Duration::from_secs(30);
 /// Maximum rows per bulk INSERT chunk when flushing rollups.
 const ROLLUP_FLUSH_CHUNK_ROWS: usize = 500;
 /// Maximum users seeded per bootstrap pass to avoid fan-out on startup.
@@ -102,7 +105,8 @@ const MARK_USER_DIRTY_UPDATE_SQL: &str = r#"UPDATE mem_metrics_user_state SET
                pending_mask = ?,
                has_pending = 1,
                change_version = ?,
-               next_eligible_at = ?,
+               next_eligible_at = CASE WHEN last_error_at IS NULL THEN ?
+                                       ELSE GREATEST(next_eligible_at, ?) END,
                updated_at = ?
            WHERE user_id = ?"#;
 
@@ -392,6 +396,10 @@ pub struct SummaryRefreshStats {
     pub effective_concurrency: u64,
     pub effective_batch_size: u64,
     pub pool_backoff_active: bool,
+    pub claim_passes_total: u64,
+    pub bootstrap_passes_total: u64,
+    pub publication_attempts_total: u64,
+    pub lost_claims_total: u64,
 }
 
 /// Aggregated global metrics read from the rollup + state tables.
@@ -431,6 +439,10 @@ struct RefreshStats {
     effective_concurrency: AtomicU64,
     effective_batch_size: AtomicU64,
     pool_backoff_active: AtomicU64,
+    claim_passes_total: AtomicU64,
+    bootstrap_passes_total: AtomicU64,
+    publication_attempts_total: AtomicU64,
+    lost_claims_total: AtomicU64,
 }
 
 /// A single rollup entry produced by computing a family for a user.
@@ -447,6 +459,7 @@ struct ClaimedUser {
     user_id: String,
     claimed_version: u64,
     claimed_mask: u64,
+    token: String,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -462,7 +475,6 @@ pub struct MetricsSummaryManager {
     service: Arc<MemoryService>,
     shared_pool: MySqlPool,
     metrics_cache: Arc<RwLock<Option<CachedMetrics>>>,
-    notify: Arc<Notify>,
     refresh_interval: Duration,
     refresh_debounce: Duration,
     batch_size: usize,
@@ -504,7 +516,6 @@ impl MetricsSummaryManager {
             service,
             shared_pool,
             metrics_cache,
-            notify: Arc::new(Notify::new()),
             refresh_interval,
             refresh_debounce,
             batch_size,
@@ -575,6 +586,13 @@ impl MetricsSummaryManager {
             effective_concurrency: self.stats.effective_concurrency.load(Ordering::Relaxed),
             effective_batch_size: self.stats.effective_batch_size.load(Ordering::Relaxed),
             pool_backoff_active: self.stats.pool_backoff_active.load(Ordering::Relaxed) != 0,
+            claim_passes_total: self.stats.claim_passes_total.load(Ordering::Relaxed),
+            bootstrap_passes_total: self.stats.bootstrap_passes_total.load(Ordering::Relaxed),
+            publication_attempts_total: self
+                .stats
+                .publication_attempts_total
+                .load(Ordering::Relaxed),
+            lost_claims_total: self.stats.lost_claims_total.load(Ordering::Relaxed),
         }
     }
 
@@ -606,7 +624,6 @@ impl MetricsSummaryManager {
                 "mem_metrics_user_state already contains duplicate rows for user; using logical row semantics"
             );
         }
-        self.notify.notify_one();
         Ok(())
     }
 
@@ -817,36 +834,66 @@ impl MetricsSummaryManager {
     }
 
     async fn run(self: Arc<Self>, mut shutdown: watch::Receiver<()>) {
-        let mut interval = tokio::time::interval(self.refresh_interval);
+        let bootstrap_interval = BOOTSTRAP_INTERVAL.max(self.refresh_interval * 4);
+        let mut bootstrap_due = Instant::now();
+        let mut delay = Duration::ZERO;
+        let mut shared_failures = 0;
         loop {
             tokio::select! {
-                _ = interval.tick() => {}
-                _ = self.notify.notified() => {}
+                biased;
                 _ = shutdown.changed() => break,
+                _ = tokio::time::sleep(delay) => {}
             }
-            // Bootstrap: seed state rows for active users missing from
-            // mem_metrics_user_state.  Bounded per tick so it converges
-            // gradually without fan-out pressure.
-            if let Err(e) = self.bootstrap_missing_users().await {
-                warn!(error = %e, "bootstrap_missing_users failed");
+            // The timer sets a minimum gap between passes even when foreground
+            // writes continuously make users dirty.
+            let pool = &self.shared_pool;
+            if pool.num_idle() == 0 && pool.size() >= pool.options().get_max_connections() {
+                self.stats.pool_backoff_active.store(1, Ordering::Relaxed);
+                delay = self.refresh_interval;
+                continue;
             }
-            if let Err(e) = self.refresh_until_quiet().await {
-                self.stats.failures_total.fetch_add(1, Ordering::Relaxed);
+            self.stats.pool_backoff_active.store(0, Ordering::Relaxed);
+            if Instant::now() >= bootstrap_due {
                 self.stats
-                    .last_failure_epoch_secs
-                    .store(now_epoch_secs(), Ordering::Relaxed);
-                warn!(error = %e, "metrics rollup refresh loop failed");
+                    .bootstrap_passes_total
+                    .fetch_add(1, Ordering::Relaxed);
+                let result = self.bootstrap_missing_users().await;
+                bootstrap_due = Instant::now() + bootstrap_interval;
+                if let Err(error) = result {
+                    self.note_refresh_failure();
+                    warn!(%error, "metrics bootstrap failed");
+                }
+            }
+
+            self.stats
+                .claim_passes_total
+                .fetch_add(1, Ordering::Relaxed);
+            let started = Instant::now();
+            let result = self.refresh_batch().await;
+            self.stats.inflight_users.store(0, Ordering::Relaxed);
+            self.stats
+                .last_duration_ms
+                .store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+            if let Err(error) = result {
+                self.note_refresh_failure();
+                warn!(%error, "metrics rollup refresh failed");
+                shared_failures = (shared_failures + 1).min(5);
+                delay = (self.refresh_interval * (1 << shared_failures))
+                    .min(Duration::from_secs(60))
+                    .max(self.refresh_interval)
+                    + Duration::from_millis(u64::from(uuid::Uuid::new_v4().as_bytes()[0]));
+            } else {
+                shared_failures = 0;
+                delay = self.refresh_interval;
             }
         }
     }
 
-    async fn refresh_until_quiet(&self) -> Result<(), MemoriaError> {
-        loop {
-            let refreshed = self.refresh_batch().await?;
-            if refreshed == 0 {
-                return Ok(());
-            }
-        }
+    fn note_refresh_failure(&self) {
+        self.stats.failures_total.fetch_add(1, Ordering::Relaxed);
+        self.stats
+            .last_failure_epoch_secs
+            .store(now_epoch_secs(), Ordering::Relaxed);
     }
 
     // ── Pool-aware backoff ───────────────────────────────────────────────
@@ -856,9 +903,7 @@ impl MetricsSummaryManager {
     /// concurrency is halved or reduced to 1 to avoid starving request
     /// traffic.
     ///
-    /// Note: only the main pool (global user pool) has health monitoring.
-    /// The shared/auth pool does not currently expose health signals, so
-    /// backoff is only applied against the user pool.
+    /// The scheduler separately uses shared-pool availability for claims.
     fn effective_concurrency(&self) -> usize {
         use memoria_storage::PoolHealthLevel;
         let level = self
@@ -876,9 +921,9 @@ impl MetricsSummaryManager {
         self.stats
             .effective_concurrency
             .store(eff as u64, Ordering::Relaxed);
-        self.stats
-            .pool_backoff_active
-            .store(u64::from(backoff), Ordering::Relaxed);
+        if backoff {
+            self.stats.pool_backoff_active.store(1, Ordering::Relaxed);
+        }
         eff
     }
 
@@ -900,77 +945,6 @@ impl MetricsSummaryManager {
             .effective_batch_size
             .store(eff as u64, Ordering::Relaxed);
         eff
-    }
-
-    // ── Phase 1: Claim ────────────────────────────────────────────────────
-
-    /// Claim a batch of eligible users for refresh.
-    ///
-    /// Uses an atomic UPDATE-then-SELECT-by-token pattern: a single UPDATE
-    /// stamps our unique claim_token on eligible rows (MySQL UPDATE is
-    /// row-locked and atomic), then we SELECT back only the rows bearing
-    /// our token.  Two concurrent workers will never claim the same rows.
-    async fn claim_batch(&self) -> Result<Vec<ClaimedUser>, MemoriaError> {
-        let effective_size = self.effective_batch_size();
-        let token = uuid::Uuid::new_v4().to_string();
-        let now = Utc::now().naive_utc();
-        let claim_expires = now + chrono::Duration::seconds(120);
-
-        // Atomic claim: single UPDATE stamps our token on eligible rows.
-        let result = sqlx::query(
-            r#"UPDATE mem_metrics_user_state SET
-                   claim_token = ?, claim_expires_at = ?, updated_at = ?
-               WHERE has_pending = 1
-                 AND next_eligible_at <= ?
-                 AND (claim_expires_at IS NULL OR claim_expires_at < ?)
-               ORDER BY next_eligible_at
-               LIMIT ?"#,
-        )
-        .bind(&token)
-        .bind(claim_expires)
-        .bind(now)
-        .bind(now)
-        .bind(now)
-        .bind(effective_size as i64)
-        .execute(&self.shared_pool)
-        .await
-        .map_err(db_err)?;
-
-        if result.rows_affected() == 0 {
-            return Ok(Vec::new());
-        }
-
-        // Read back the rows we just claimed, by our unique token.
-        let rows = sqlx::query(
-            r#"SELECT
-                   s.user_id,
-                   COALESCE(CAST(BIT_OR(s.pending_mask) AS UNSIGNED), 0) AS pending_mask,
-                   COALESCE(MAX(s.change_version), 0) AS change_version
-               FROM mem_metrics_user_state s
-               WHERE s.claim_token = ?
-               GROUP BY s.user_id"#,
-        )
-        .bind(&token)
-        .fetch_all(&self.shared_pool)
-        .await
-        .map_err(db_err)?;
-
-        let mut claimed = Vec::with_capacity(rows.len());
-        for row in &rows {
-            claimed.push(ClaimedUser {
-                user_id: row.try_get("user_id").map_err(db_err)?,
-                claimed_version: row
-                    .try_get::<u64, _>("change_version")
-                    .or_else(|_| row.try_get::<i64, _>("change_version").map(|v| v as u64))
-                    .map_err(db_err)?,
-                claimed_mask: row
-                    .try_get::<u64, _>("pending_mask")
-                    .or_else(|_| row.try_get::<i64, _>("pending_mask").map(|v| v as u64))
-                    .map_err(db_err)?,
-            });
-        }
-
-        Ok(claimed)
     }
 
     async fn upsert_user_state_locked(
@@ -1047,6 +1021,7 @@ impl MetricsSummaryManager {
                 .bind(merged_pending_mask | mask.0)
                 .bind(max_change_version.saturating_add(1))
                 .bind(eligible_at)
+                .bind(eligible_at)
                 .bind(now)
                 .bind(user_id)
                 .execute(&mut *tx)
@@ -1070,7 +1045,7 @@ impl MetricsSummaryManager {
     async fn compute_user_rollups(
         &self,
         user: &ClaimedUser,
-    ) -> Result<Vec<RollupEntry>, MemoriaError> {
+    ) -> Result<Option<Vec<RollupEntry>>, MemoriaError> {
         let mask = DirtyMask(user.claimed_mask);
         let families_needed: Vec<&FamilyDef> = FAMILY_REGISTRY
             .iter()
@@ -1078,10 +1053,17 @@ impl MetricsSummaryManager {
             .collect();
 
         if families_needed.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         }
 
-        let store = self.get_user_store(&user.user_id).await?;
+        let Some(router) = &self.service.db_router else {
+            return Err(MemoriaError::Internal(
+                "metrics rollup requires multi-db routing".into(),
+            ));
+        };
+        let Some(store) = router.active_user_store(&user.user_id).await? else {
+            return Ok(None);
+        };
         let mut entries = Vec::new();
 
         for fam in families_needed {
@@ -1099,316 +1081,88 @@ impl MetricsSummaryManager {
             }
         }
 
-        Ok(entries)
+        Ok(Some(entries))
     }
 
-    async fn get_user_store(&self, user_id: &str) -> Result<SqlMemoryStore, MemoriaError> {
-        // Always go through the service path so cache misses also run
-        // `migrate_user()` before metrics reads hit a freshly-provisioned DB.
-        let store = self.service.user_sql_store(user_id).await?;
-        Ok(store.as_ref().clone())
-    }
-
-    // ── Phase 3: Flush rollups ────────────────────────────────────────────
-
-    /// Flush computed rollup entries for a batch of users.
-    ///
-    /// Deletion scope is **per-family**: for each family, only the users whose
-    /// `claimed_mask` triggers that family have their old rows deleted.  This
-    /// prevents cross-family data loss when different users refresh different
-    /// families in the same batch.  Users who triggered a family but produced
-    /// zero new rows still get their old rows deleted (correct: they now have
-    /// zero of that family).
-    ///
-    /// Each inserted row carries the user's `claimed_version` as
-    /// `refreshed_version`, preserving the audit/reconciliation semantics.
-    async fn flush_rollups(
-        &self,
-        batch: &[(ClaimedUser, Vec<RollupEntry>)],
-    ) -> Result<(), MemoriaError> {
-        if batch.is_empty() {
-            return Ok(());
-        }
-
-        // Group entries by family, carrying user_id + claimed_version.
-        let mut by_family: BTreeMap<&str, Vec<(&str, u64, &RollupEntry)>> = BTreeMap::new();
-        for (user, entries) in batch {
-            for entry in entries {
-                by_family.entry(entry.family).or_default().push((
-                    &user.user_id,
-                    user.claimed_version,
-                    entry,
-                ));
-            }
-        }
-
-        // Collect every family triggered by at least one user in the batch.
-        let all_triggered_families: Vec<&str> = FAMILY_REGISTRY
-            .iter()
-            .filter(|fam| {
-                batch
-                    .iter()
-                    .any(|(u, _)| DirtyMask(u.claimed_mask).contains(fam.trigger))
-            })
-            .map(|fam| fam.family)
-            .collect();
-
-        let now = Utc::now().naive_utc();
-
-        for family in all_triggered_families {
-            // Per-family user set: only users whose mask triggers this family.
-            let refreshing_user_ids = users_refreshing_family(batch, family);
-            if refreshing_user_ids.is_empty() {
-                continue;
-            }
-
-            // DELETE existing rows for this family + only the users refreshing it.
-            let user_placeholders: String = refreshing_user_ids
-                .iter()
-                .map(|_| "?")
-                .collect::<Vec<_>>()
-                .join(",");
-            let delete_sql = format!(
-                "DELETE FROM mem_metrics_user_rollups WHERE family = ? AND user_id IN ({user_placeholders})"
-            );
-            let mut del_query = sqlx::query(&delete_sql).bind(family);
-            for uid in &refreshing_user_ids {
-                del_query = del_query.bind(*uid);
-            }
-            del_query.execute(&self.shared_pool).await.map_err(db_err)?;
-
-            // Chunked INSERT for entries in this family (if any).
-            if let Some(entries) = by_family.get(family) {
-                for chunk in entries.chunks(ROLLUP_FLUSH_CHUNK_ROWS) {
-                    let value_placeholders: String = chunk
-                        .iter()
-                        .map(|_| "(?, ?, ?, ?, ?, ?)")
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let insert_sql = format!(
-                        "INSERT INTO mem_metrics_user_rollups (user_id, family, bucket, value, refreshed_version, updated_at) VALUES {value_placeholders}"
-                    );
-                    let mut ins_query = sqlx::query(&insert_sql);
-                    for (uid, version, entry) in chunk {
-                        ins_query = ins_query
-                            .bind(*uid)
-                            .bind(entry.family)
-                            .bind(&entry.bucket)
-                            .bind(entry.value)
-                            .bind(*version)
-                            .bind(now);
-                    }
-                    ins_query.execute(&self.shared_pool).await.map_err(db_err)?;
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    // ── Phase 4: Flush state ──────────────────────────────────────────────
-
-    /// Update state table for a batch of refreshed users.
-    ///
-    /// Uses a chunked batch UPDATE with per-user CASE expressions to
-    /// materially reduce shared-pool round-trips vs the previous per-user
-    /// loop.  Version-protected CAS semantics are preserved:
-    /// - `pending_mask` bits are cleared only when `change_version` still
-    ///   equals the `claimed_version` (no new writes arrived).
-    /// - `has_pending` is derived from the post-update `pending_mask`
-    ///   (MySQL evaluates SET left-to-right).
-    /// - `claim_token` / `claim_expires_at` are always cleared.
-    /// - `last_error_kind` / `last_error_at` are cleared on successful
-    ///   refresh, so error health reports outstanding errors only.
-    async fn flush_state(
-        &self,
-        batch: &[(ClaimedUser, Vec<RollupEntry>)],
-    ) -> Result<(), MemoriaError> {
-        if batch.is_empty() {
-            return Ok(());
-        }
-
-        let now = Utc::now().naive_utc();
-        const STATE_FLUSH_CHUNK: usize = 50;
-
-        for chunk in batch.chunks(STATE_FLUSH_CHUNK) {
-            let mut pending_cases = String::new();
-            let mut has_pending_cases = String::new();
-            let mut version_cases = String::new();
-            let user_placeholders: String = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-
-            for _ in chunk {
-                pending_cases
-                    .push_str("WHEN user_id = ? AND change_version = ? THEN pending_mask & ? ");
-                has_pending_cases.push_str(
-                    "WHEN user_id = ? AND change_version = ? THEN IF((pending_mask & ?) = 0, 0, 1) ",
-                );
-                version_cases.push_str("WHEN user_id = ? THEN ? ");
-            }
-
-            let sql = format!(
-                r#"UPDATE mem_metrics_user_state SET
-                       pending_mask = CASE {pending_cases} ELSE pending_mask END,
-                       has_pending = CASE {has_pending_cases} ELSE has_pending END,
-                       last_refreshed_version = CASE {version_cases} ELSE last_refreshed_version END,
-                       refreshed_at = ?,
-                       last_error_kind = NULL,
-                       last_error_at = NULL,
-                       claim_token = NULL,
-                       claim_expires_at = NULL,
-                       updated_at = ?
-                   WHERE user_id IN ({user_placeholders})"#
-            );
-
-            let mut query = sqlx::query(&sql);
-            // Bind pending_mask CASE params (user_id, claimed_version, keep_mask)
-            for (user, _) in chunk {
-                let keep_mask = DirtyMask::FULL.0 & !user.claimed_mask;
-                query = query
-                    .bind(&user.user_id)
-                    .bind(user.claimed_version)
-                    .bind(keep_mask);
-            }
-            // Bind has_pending CASE params (user_id, claimed_version, keep_mask)
-            for (user, _) in chunk {
-                let keep_mask = DirtyMask::FULL.0 & !user.claimed_mask;
-                query = query
-                    .bind(&user.user_id)
-                    .bind(user.claimed_version)
-                    .bind(keep_mask);
-            }
-            // Bind last_refreshed_version CASE params (user_id, claimed_version)
-            for (user, _) in chunk {
-                query = query.bind(&user.user_id).bind(user.claimed_version);
-            }
-            // Bind refreshed_at + updated_at
-            query = query.bind(now).bind(now);
-            // Bind IN clause user_ids
-            for (user, _) in chunk {
-                query = query.bind(&user.user_id);
-            }
-
-            query.execute(&self.shared_pool).await.map_err(db_err)?;
-        }
-
-        Ok(())
-    }
-
-    // ── Orchestration ─────────────────────────────────────────────────────
-
-    /// Run one batch: claim → compute → flush rollups → flush state.
-    async fn refresh_batch(&self) -> Result<usize, MemoriaError> {
-        // Phase 1: Claim
+    async fn refresh_batch(&self) -> Result<(), MemoriaError> {
         let claimed = self.claim_batch().await?;
-        if claimed.is_empty() {
-            self.stats.inflight_users.store(0, Ordering::Relaxed);
-            return Ok(0);
-        }
-
-        let batch_len = claimed.len();
+        let mut queued = claimed.into_iter();
         self.stats
             .inflight_users
-            .store(batch_len as u64, Ordering::Relaxed);
-        let started = Instant::now();
-
-        // Phase 2: Compute with pool-aware bounded concurrency
-        let effective_conc = self.effective_concurrency();
-        let mut results: Vec<(ClaimedUser, Vec<RollupEntry>)> = Vec::with_capacity(batch_len);
+            .store(queued.len() as u64, Ordering::Relaxed);
         let mut join_set = tokio::task::JoinSet::new();
-        let mut queued = claimed.into_iter();
-        let mut succeeded = 0usize;
-
+        let mut first_write_error = None;
+        let mut published = false;
         loop {
-            // Re-evaluate concurrency each iteration to react to pool changes
-            let conc = self.effective_concurrency().min(effective_conc);
-            // Fill up to effective concurrency
-            while join_set.len() < conc {
+            let concurrency = self.effective_concurrency();
+            while join_set.len() < concurrency {
                 let Some(user) = queued.next() else { break };
-                let mgr = self.clone();
+                let manager = self.clone();
                 join_set.spawn(async move {
-                    let entries = mgr.compute_user_rollups(&user).await;
-                    (user, entries)
+                    let result = manager.compute_user_rollups(&user).await;
+                    (user, result)
                 });
             }
 
-            if join_set.is_empty() {
+            let Some(result) = join_set.join_next().await else {
                 break;
-            }
-
-            match join_set.join_next().await {
-                Some(Ok((user, Ok(entries)))) => {
-                    results.push((user, entries));
-                    succeeded += 1;
+            };
+            self.stats.inflight_users.fetch_sub(1, Ordering::Relaxed);
+            let (user, computed) = match result {
+                Ok(result) => result,
+                Err(error) => {
+                    self.note_refresh_failure();
+                    warn!(%error, "metrics rollup compute task failed");
+                    continue;
                 }
-                Some(Ok((user, Err(e)))) => {
-                    self.stats.failures_total.fetch_add(1, Ordering::Relaxed);
+            };
+            let error_kind = match computed {
+                Ok(Some(entries)) => {
                     self.stats
-                        .last_failure_epoch_secs
-                        .store(now_epoch_secs(), Ordering::Relaxed);
-                    // Record error in state
-                    self.record_user_error(&user.user_id, "compute_failed")
-                        .await;
-                    warn!(
-                        user_id = user.user_id,
-                        error = %e,
-                        "metrics rollup compute failed"
-                    );
+                        .publication_attempts_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    match self.publish_rollups(&user, &entries).await {
+                        Ok(true) => {
+                            published = true;
+                            continue;
+                        }
+                        Ok(false) => {
+                            self.stats.lost_claims_total.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        Err(error) => {
+                            first_write_error.get_or_insert(error);
+                            "publish_failed"
+                        }
+                    }
                 }
-                Some(Err(e)) => {
-                    self.stats.failures_total.fetch_add(1, Ordering::Relaxed);
-                    self.stats
-                        .last_failure_epoch_secs
-                        .store(now_epoch_secs(), Ordering::Relaxed);
-                    warn!(error = %e, "metrics rollup compute task panicked");
+                Ok(None) => {
+                    self.stats.lost_claims_total.fetch_add(1, Ordering::Relaxed);
+                    continue;
                 }
-                None => break,
+                Err(error) => {
+                    self.note_refresh_failure();
+                    warn!(%error, "metrics rollup compute failed");
+                    "compute_failed"
+                }
+            };
+            match self.record_user_error(&user, error_kind).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.stats.lost_claims_total.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(error) => {
+                    first_write_error.get_or_insert(error);
+                }
             }
         }
-
-        if !results.is_empty() {
-            // Phase 3: Flush rollups
-            self.flush_rollups(&results).await?;
-
-            // Phase 4: Flush state
-            self.flush_state(&results).await?;
-
-            self.invalidate_metrics_cache().await;
-        }
-
-        self.stats
-            .last_duration_ms
-            .store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-        self.stats.inflight_users.store(0, Ordering::Relaxed);
-        if succeeded > 0 {
+        if published {
             self.stats
                 .last_success_epoch_secs
                 .store(now_epoch_secs(), Ordering::Relaxed);
+            *self.metrics_cache.write().await = None;
         }
-        Ok(succeeded)
-    }
-
-    async fn record_user_error(&self, user_id: &str, error_kind: &str) {
-        let now = Utc::now().naive_utc();
-        let _ = sqlx::query(
-            r#"UPDATE mem_metrics_user_state SET
-                   last_error_kind = ?,
-                   last_error_at = ?,
-                   claim_token = NULL,
-                   claim_expires_at = NULL,
-                   updated_at = ?
-               WHERE user_id = ?"#,
-        )
-        .bind(error_kind)
-        .bind(now)
-        .bind(now)
-        .bind(user_id)
-        .execute(&self.shared_pool)
-        .await;
-    }
-
-    async fn invalidate_metrics_cache(&self) {
-        let mut cache = self.metrics_cache.write().await;
-        *cache = None;
+        first_write_error.map_or(Ok(()), Err)
     }
 }
 
@@ -1568,30 +1322,6 @@ fn age_from_epoch(epoch_secs: u64) -> Option<u64> {
     Some(now_epoch_secs().saturating_sub(epoch_secs))
 }
 
-/// Returns user IDs from the batch whose `claimed_mask` triggers the given
-/// family.  This determines the per-family DELETE scope: only these users'
-/// rows should be deleted for the given family, regardless of whether they
-/// produced any new entries.
-fn users_refreshing_family<'a>(
-    batch: &'a [(ClaimedUser, Vec<RollupEntry>)],
-    family: &str,
-) -> Vec<&'a str> {
-    let trigger = match FAMILY_REGISTRY.iter().find(|f| f.family == family) {
-        Some(fam) => fam.trigger,
-        None => return Vec::new(),
-    };
-    batch
-        .iter()
-        .filter(|(user, _)| {
-            let mask = DirtyMask(user.claimed_mask);
-            mask.contains(trigger) || mask.contains(DirtyMask::FULL)
-        })
-        .map(|(user, _)| user.user_id.as_str())
-        .collect()
-}
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1685,224 +1415,6 @@ mod tests {
         assert!(age.is_some());
         assert!(age.unwrap() <= 10); // allow some slack
     }
-
-    // ── Per-family deletion scope (issue #2) ──────────────────────────────
-
-    fn make_user(id: &str, mask: DirtyMask, version: u64) -> ClaimedUser {
-        ClaimedUser {
-            user_id: id.to_string(),
-            claimed_version: version,
-            claimed_mask: mask.0,
-        }
-    }
-
-    fn make_entry(family: &'static str, bucket: &str, value: i64) -> RollupEntry {
-        RollupEntry {
-            family,
-            bucket: bucket.to_string(),
-            value,
-        }
-    }
-
-    #[test]
-    fn families_for_mask_memory_only() {
-        let fams = families_for_mask(DirtyMask::MEMORY.0);
-        assert!(fams.contains(&"memory_total"));
-        assert!(fams.contains(&"memory_type"));
-        assert!(!fams.contains(&"feedback_signal"));
-        assert!(!fams.contains(&"graph_nodes_total"));
-    }
-
-    #[test]
-    fn families_for_mask_full_covers_all() {
-        let fams = families_for_mask(DirtyMask::FULL.0);
-        for reg in FAMILY_REGISTRY {
-            assert!(
-                fams.contains(&reg.family),
-                "FULL mask should trigger {}",
-                reg.family
-            );
-        }
-    }
-
-    #[test]
-    fn families_for_mask_empty_yields_none() {
-        let fams = families_for_mask(0);
-        assert!(fams.is_empty());
-    }
-
-    #[test]
-    fn users_refreshing_family_per_family_scope() {
-        // User A: MEMORY mask → refreshes memory_total, memory_type
-        // User B: FEEDBACK mask → refreshes feedback_signal only
-        let batch: Vec<(ClaimedUser, Vec<RollupEntry>)> = vec![
-            (
-                make_user("A", DirtyMask::MEMORY, 1),
-                vec![
-                    make_entry("memory_total", "__total__", 10),
-                    make_entry("memory_type", "profile", 5),
-                ],
-            ),
-            (
-                make_user("B", DirtyMask::FEEDBACK, 2),
-                vec![make_entry("feedback_signal", "useful", 3)],
-            ),
-        ];
-
-        // memory_type is triggered by MEMORY → only user A
-        assert_eq!(users_refreshing_family(&batch, "memory_type"), vec!["A"]);
-        // feedback_signal is triggered by FEEDBACK → only user B
-        assert_eq!(
-            users_refreshing_family(&batch, "feedback_signal"),
-            vec!["B"]
-        );
-        // memory_total is triggered by MEMORY → only user A
-        assert_eq!(users_refreshing_family(&batch, "memory_total"), vec!["A"]);
-        // graph_nodes_total is triggered by GRAPH → neither
-        assert!(users_refreshing_family(&batch, "graph_nodes_total").is_empty());
-    }
-
-    #[test]
-    fn users_refreshing_family_includes_zero_entry_users() {
-        // User A has MEMORY mask but produces NO entries.
-        // Their old rows should still be deleted (they now have zero of those families).
-        let batch: Vec<(ClaimedUser, Vec<RollupEntry>)> =
-            vec![(make_user("A", DirtyMask::MEMORY, 1), vec![])];
-
-        let users = users_refreshing_family(&batch, "memory_type");
-        assert_eq!(users, vec!["A"]);
-        let users = users_refreshing_family(&batch, "memory_total");
-        assert_eq!(users, vec!["A"]);
-        // Should not appear for families they did not trigger
-        assert!(users_refreshing_family(&batch, "feedback_signal").is_empty());
-    }
-
-    #[test]
-    fn users_refreshing_family_full_mask_triggers_all() {
-        let batch: Vec<(ClaimedUser, Vec<RollupEntry>)> =
-            vec![(make_user("X", DirtyMask::FULL, 10), vec![])];
-
-        for fam in FAMILY_REGISTRY {
-            let users = users_refreshing_family(&batch, fam.family);
-            assert_eq!(
-                users,
-                vec!["X"],
-                "FULL mask user should appear for {}",
-                fam.family
-            );
-        }
-    }
-
-    // ── Refreshed-version propagation (issue #3) ──────────────────────────
-
-    #[test]
-    fn flush_data_carries_claimed_version() {
-        let batch: Vec<(ClaimedUser, Vec<RollupEntry>)> = vec![
-            (
-                make_user("A", DirtyMask::MEMORY, 42),
-                vec![make_entry("memory_total", "__total__", 10)],
-            ),
-            (
-                make_user("B", DirtyMask::FEEDBACK, 99),
-                vec![make_entry("feedback_signal", "pos", 1)],
-            ),
-        ];
-
-        // Group by family with version, matching the flush_rollups logic
-        let mut by_family: BTreeMap<&str, Vec<(&str, u64, &RollupEntry)>> = BTreeMap::new();
-        for (user, entries) in &batch {
-            for entry in entries {
-                by_family.entry(entry.family).or_default().push((
-                    &user.user_id,
-                    user.claimed_version,
-                    entry,
-                ));
-            }
-        }
-
-        // memory_total → version 42 for user A
-        let mem = by_family.get("memory_total").unwrap();
-        assert_eq!(mem.len(), 1);
-        assert_eq!(mem[0].0, "A");
-        assert_eq!(mem[0].1, 42);
-
-        // feedback_signal → version 99 for user B
-        let fb = by_family.get("feedback_signal").unwrap();
-        assert_eq!(fb.len(), 1);
-        assert_eq!(fb[0].0, "B");
-        assert_eq!(fb[0].1, 99);
-    }
-
-    #[test]
-    fn flush_data_version_not_zero() {
-        // Regression: the old code bound 0u64 for refreshed_version.
-        // Verify that claimed_version propagates (and is non-zero when set).
-        let batch: Vec<(ClaimedUser, Vec<RollupEntry>)> = vec![(
-            make_user("U", DirtyMask::MEMORY, 7),
-            vec![make_entry("memory_total", "__total__", 5)],
-        )];
-
-        let mut by_family: BTreeMap<&str, Vec<(&str, u64, &RollupEntry)>> = BTreeMap::new();
-        for (user, entries) in &batch {
-            for entry in entries {
-                by_family.entry(entry.family).or_default().push((
-                    &user.user_id,
-                    user.claimed_version,
-                    entry,
-                ));
-            }
-        }
-
-        for (_, entries) in &by_family {
-            for &(_, version, _) in entries {
-                assert_ne!(version, 0, "refreshed_version must not be hardcoded to 0");
-            }
-        }
-    }
-
-    // ── Cross-family regression scenario (issue #2 end-to-end) ────────────
-
-    #[test]
-    fn cross_family_deletion_does_not_leak() {
-        // Scenario from the review: user A refreshes MEMORY, user B refreshes
-        // FEEDBACK only.  The memory_type DELETE must NOT include user B.
-        let batch: Vec<(ClaimedUser, Vec<RollupEntry>)> = vec![
-            (
-                make_user("A", DirtyMask::MEMORY, 1),
-                vec![
-                    make_entry("memory_total", "__total__", 10),
-                    make_entry("memory_type", "profile", 5),
-                ],
-            ),
-            (
-                make_user("B", DirtyMask::FEEDBACK, 2),
-                vec![make_entry("feedback_signal", "useful", 3)],
-            ),
-        ];
-
-        // For each MEMORY family, only A should be in the delete set
-        for fam_name in ["memory_total", "memory_type"] {
-            let users = users_refreshing_family(&batch, fam_name);
-            assert!(
-                !users.contains(&"B"),
-                "user B must NOT be in the delete set for {fam_name}"
-            );
-            assert!(
-                users.contains(&"A"),
-                "user A must be in the delete set for {fam_name}"
-            );
-        }
-
-        // For the FEEDBACK family, only B should be in the delete set
-        let fb_users = users_refreshing_family(&batch, "feedback_signal");
-        assert!(
-            !fb_users.contains(&"A"),
-            "user A must NOT be in the delete set for feedback_signal"
-        );
-        assert!(fb_users.contains(&"B"));
-    }
-
-    // ── Registry metadata completeness ────────────────────────────────
 
     #[test]
     fn family_registry_rendering_metadata_complete() {
@@ -2197,50 +1709,6 @@ mod tests {
     }
 
     // ── Error-clear-on-success semantics ──────────────────────────────
-
-    #[test]
-    fn flush_state_sql_clears_error_fields() {
-        // The flush_state SQL template must contain SET clauses that
-        // clear last_error_kind and last_error_at to NULL.  This is
-        // the invariant that makes error health report outstanding
-        // (not lifetime) errors.
-        let template = r#"last_error_kind = NULL,
-                       last_error_at = NULL,"#;
-        // Read the source and verify the SQL is present.
-        // (We can't run actual SQL in unit tests, but we can verify
-        // the template string is what we expect.)
-        let sql = format!(
-            r#"UPDATE mem_metrics_user_state SET
-                       pending_mask = CASE WHEN user_id = ? AND change_version = ? THEN pending_mask & ?  ELSE pending_mask END,
-                       has_pending = CASE WHEN user_id = ? AND change_version = ? THEN IF((pending_mask & ?) = 0, 0, 1)  ELSE has_pending END,
-                       last_refreshed_version = CASE WHEN user_id = ? THEN ?  ELSE last_refreshed_version END,
-                       refreshed_at = ?,
-                       last_error_kind = NULL,
-                       last_error_at = NULL,
-                       claim_token = NULL,
-                       claim_expires_at = NULL,
-                       updated_at = ?
-                   WHERE user_id IN (?)"#
-        );
-        assert!(
-            sql.contains("last_error_kind = NULL"),
-            "flush_state SQL must clear last_error_kind"
-        );
-        assert!(
-            sql.contains("last_error_at = NULL"),
-            "flush_state SQL must clear last_error_at"
-        );
-        assert!(
-            !sql.contains("~?"),
-            "flush_state SQL must avoid MatrixOne-unfriendly unary NOT on bind params"
-        );
-        // Also verify it's NOT conditional — it's a flat SET, not a CASE
-        assert!(
-            !sql.contains("CASE") || !sql.contains("last_error_kind = CASE"),
-            "error clearing must be unconditional"
-        );
-        let _ = template;
-    }
 
     #[test]
     fn render_error_health_cleared_after_success() {

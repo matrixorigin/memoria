@@ -377,9 +377,29 @@ impl DbRouter {
     }
 
     pub async fn user_store(&self, user_id: &str) -> Result<Arc<SqlMemoryStore>, MemoriaError> {
+        self.user_store_inner(user_id, true).await?.ok_or_else(|| {
+            MemoriaError::Internal("user store initialization returned no store".into())
+        })
+    }
+
+    /// Open an active registration without provisioning or reactivating a user.
+    pub async fn active_user_store(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<Arc<SqlMemoryStore>>, MemoriaError> {
+        self.user_store_inner(user_id, false).await
+    }
+
+    async fn user_store_inner(
+        &self,
+        user_id: &str,
+        provision: bool,
+    ) -> Result<Option<Arc<SqlMemoryStore>>, MemoriaError> {
         let cache_key = ScopeKey::User(user_id.to_owned());
-        if let Some(cached) = self.user_store_cache.get(&cache_key) {
-            return Ok(cached);
+        if provision {
+            if let Some(cached) = self.user_store_cache.get(&cache_key) {
+                return Ok(Some(cached));
+            }
         }
 
         self.cache_operation(
@@ -387,8 +407,10 @@ impl DbRouter {
             self.init_timeout,
             "user initialization",
             async {
-                if let Some(cached) = self.user_store_cache.get(&cache_key) {
-                    return Ok(cached);
+                if provision {
+                    if let Some(cached) = self.user_store_cache.get(&cache_key) {
+                        return Ok(Some(cached));
+                    }
                 }
                 // Avoid moka single-flight here: its init future makes upstream callers
                 // fail Send bounds under axum handlers and tokio::spawn.
@@ -411,11 +433,18 @@ impl DbRouter {
                 .map_err(db_err)?;
                 let (db_name, needs_init) = match existing {
                     Some(row) => (row.try_get("db_name").map_err(db_err)?, false),
+                    None if !provision => return Ok(None),
                     None => (
                         provision_user_db_with_pool(&shared_pool, &user_id_owned).await?,
                         true,
                     ),
                 };
+                if let Some(cached) = self.user_store_cache.get(&cache_key) {
+                    if cached.db_name() == Some(db_name.as_str()) {
+                        return Ok(Some(cached));
+                    }
+                    user_schema_cache.invalidate(&cache_key);
+                }
                 if user_schema_cache.get(&cache_key).is_none() {
                     let _permit = user_init_semaphore.acquire_owned().await.map_err(|_| {
                         MemoriaError::Internal("user schema init semaphore closed".into())
@@ -466,7 +495,7 @@ impl DbRouter {
                 )?);
                 self.user_store_cache
                     .insert(cache_key.clone(), store.clone());
-                Ok(store)
+                Ok(Some(store))
             },
         )
         .await
