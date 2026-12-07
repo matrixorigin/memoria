@@ -44,7 +44,7 @@ tempfile = "3.14"
 moka = { version = "0.12", features = ["future", "sync"] }
 
 [dev-dependencies]
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 serde_json = { workspace = true }
 reqwest = { workspace = true }
 memoria-mcp = { workspace = true }

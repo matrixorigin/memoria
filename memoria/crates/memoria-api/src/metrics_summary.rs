@@ -41,11 +41,12 @@ use crate::state::CachedMetrics;
 use chrono::{NaiveDateTime, Utc};
 use memoria_core::{MemoriaError, MemoryType, FEEDBACK_SIGNALS};
 use memoria_service::MemoryService;
-use memoria_storage::SqlMemoryStore;
+use memoria_storage::{router::ActiveUserStoreError, SqlMemoryStore};
 use queue::{FailureRecord, Publication, Renewal};
 use sqlx::{MySqlPool, Row};
 use std::{
     collections::BTreeMap,
+    future::Future,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -63,6 +64,8 @@ const REFRESH_INTERVAL_MAX_SECS: u64 = 60;
 const REFRESH_DEBOUNCE_MAX_MILLIS: u64 = 30_000;
 const BATCH_SIZE_MAX: u32 = 512;
 const MAX_CONCURRENCY_MAX: usize = 32;
+const COMPUTE_TIMEOUT_DEFAULT_SECS: u64 = 300;
+const COMPUTE_TIMEOUT_MAX_SECS: u64 = 900;
 const BOOTSTRAP_INTERVAL: Duration = Duration::from_secs(30);
 /// Maximum rows per bulk INSERT chunk when flushing rollups.
 const ROLLUP_FLUSH_CHUNK_ROWS: usize = 500;
@@ -466,6 +469,12 @@ struct ClaimedUser {
     expires_at: NaiveDateTime,
 }
 
+#[derive(Debug)]
+enum ComputeError {
+    Shared(sqlx::Error),
+    User(MemoriaError),
+}
+
 enum ComputeOutcome {
     Ready(Vec<RollupEntry>),
     Inactive,
@@ -494,6 +503,7 @@ pub struct MetricsSummaryManager {
     metrics_cache: Arc<RwLock<Option<CachedMetrics>>>,
     refresh_interval: Duration,
     refresh_debounce: Duration,
+    compute_timeout: Duration,
     batch_size: usize,
     max_concurrency: usize,
     stats: Arc<RefreshStats>,
@@ -519,6 +529,13 @@ impl MetricsSummaryManager {
                 .unwrap_or(3_000)
                 .clamp(0, REFRESH_DEBOUNCE_MAX_MILLIS),
         );
+        let compute_timeout = Duration::from_secs(
+            std::env::var("MEMORIA_METRICS_SUMMARY_COMPUTE_TIMEOUT_SECS")
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(COMPUTE_TIMEOUT_DEFAULT_SECS)
+                .clamp(1, COMPUTE_TIMEOUT_MAX_SECS),
+        );
         let batch_size = std::env::var("MEMORIA_METRICS_SUMMARY_BATCH_SIZE")
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
@@ -535,6 +552,7 @@ impl MetricsSummaryManager {
             metrics_cache,
             refresh_interval,
             refresh_debounce,
+            compute_timeout,
             batch_size,
             max_concurrency,
             stats: Arc::new(RefreshStats::default()),
@@ -892,6 +910,7 @@ impl MetricsSummaryManager {
                 .last_duration_ms
                 .store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
             if let Err(error) = result {
+                self.stats.pool_backoff_active.store(1, Ordering::Relaxed);
                 self.note_refresh_failure();
                 warn!(%error, "metrics rollup refresh failed");
                 shared_failures = (shared_failures + 1).min(5);
@@ -1061,18 +1080,25 @@ impl MetricsSummaryManager {
     async fn compute_user_rollups(
         &self,
         user: &ClaimedUser,
-    ) -> Result<Option<Vec<RollupEntry>>, MemoriaError> {
+    ) -> Result<Option<Vec<RollupEntry>>, ComputeError> {
         let mut families_needed = refresh_families(user.claimed_mask).peekable();
         if families_needed.peek().is_none() {
             return Ok(Some(Vec::new()));
         }
 
         let Some(router) = &self.service.db_router else {
-            return Err(MemoriaError::Internal(
+            return Err(ComputeError::User(MemoriaError::Internal(
                 "metrics rollup requires multi-db routing".into(),
-            ));
+            )));
         };
-        let Some(store) = router.active_user_store(&user.user_id).await? else {
+        let store = router
+            .active_user_store(&user.user_id)
+            .await
+            .map_err(|error| match error {
+                ActiveUserStoreError::Registry(error) => ComputeError::Shared(error),
+                ActiveUserStoreError::Store(error) => ComputeError::User(error),
+            })?;
+        let Some(store) = store else {
             return Ok(None);
         };
         let mut entries = Vec::new();
@@ -1087,7 +1113,7 @@ impl MetricsSummaryManager {
                         error = %e,
                         "failed to compute family for user"
                     );
-                    return Err(e);
+                    return Err(ComputeError::User(e));
                 }
             }
         }
@@ -1095,50 +1121,29 @@ impl MetricsSummaryManager {
         Ok(Some(entries))
     }
 
-    async fn compute_with_lease(&self, user: &ClaimedUser) -> Result<ComputeOutcome, MemoriaError> {
-        let work = async {
-            let compute = self.compute_user_rollups(user);
-            tokio::pin!(compute);
-            let mut expires_at = user.expires_at;
-
-            loop {
-                let wait = queue::renewal_delay(expires_at, Utc::now().naive_utc());
-                if wait.is_zero() {
-                    // Queued users can reach this branch before any compute
-                    // runs. Long-running compute keeps the same token alive.
-                    match self.renew_claim(user).await? {
-                        Renewal::Held(expiry) => expires_at = expiry,
-                        Renewal::Inactive => return Ok(ComputeOutcome::Inactive),
-                        Renewal::Lost => return Ok(ComputeOutcome::Lost),
-                    }
-                    continue;
-                }
-                tokio::select! {
-                    result = &mut compute => return Ok(match result? {
-                        Some(entries) => ComputeOutcome::Ready(entries),
-                        None => ComputeOutcome::Inactive,
-                    }),
-                    _ = tokio::time::sleep(wait) => {}
-                }
-            }
-        };
-        // Bound the compute attempt to one lease length from the time this
-        // user starts processing.
-        tokio::time::timeout(queue::CLAIM_LEASE, work)
-            .await
-            .unwrap_or(Ok(ComputeOutcome::TimedOut))
+    async fn compute_with_lease(&self, user: &ClaimedUser) -> Result<ComputeOutcome, ComputeError> {
+        compute_with_renewals(
+            self.compute_timeout,
+            queue::renewal_delay(user.expires_at, Utc::now().naive_utc()),
+            self.compute_user_rollups(user),
+            || self.renew_claim(user),
+        )
+        .await
     }
 
     async fn refresh_batch(&self) -> Result<(), MemoriaError> {
-        let claimed = self.claim_batch().await?;
+        let claimed = self.claim_batch().await.map_err(db_err)?;
+        self.refresh_claimed(claimed).await
+    }
+
+    async fn refresh_claimed(&self, claimed: Vec<ClaimedUser>) -> Result<(), MemoriaError> {
         let mut queued = claimed.into_iter();
         self.stats
             .inflight_users
             .store(queued.len() as u64, Ordering::Relaxed);
         let mut join_set = tokio::task::JoinSet::new();
-        let mut first_write_error = None;
         let mut published = false;
-        loop {
+        let result = loop {
             let concurrency = self.effective_concurrency();
             while join_set.len() < concurrency {
                 let Some(user) = queued.next() else { break };
@@ -1150,7 +1155,7 @@ impl MetricsSummaryManager {
             }
 
             let Some(result) = join_set.join_next().await else {
-                break;
+                break Ok(());
             };
             self.stats.inflight_users.fetch_sub(1, Ordering::Relaxed);
             let (user, computed) = match result {
@@ -1180,10 +1185,12 @@ impl MetricsSummaryManager {
                             self.note_refresh_failure();
                             "claim_expired"
                         }
-                        Err(error) => {
-                            first_write_error.get_or_insert(error);
+                        Err(error) if is_user_statement_error(&error) => {
+                            self.note_refresh_failure();
+                            warn!(%error, "metrics rollup publication failed for user");
                             "publish_failed"
                         }
+                        Err(error) => break Err(db_err(error)),
                     }
                 }
                 Ok(ComputeOutcome::Inactive) => continue,
@@ -1195,8 +1202,15 @@ impl MetricsSummaryManager {
                     self.note_refresh_failure();
                     "compute_timeout"
                 }
+                Err(ComputeError::Shared(error)) if !is_user_statement_error(&error) => {
+                    break Err(db_err(error));
+                }
                 Err(error) => {
                     self.note_refresh_failure();
+                    let error = match error {
+                        ComputeError::Shared(error) => db_err(error),
+                        ComputeError::User(error) => error,
+                    };
                     warn!(%error, "metrics rollup compute failed");
                     "compute_failed"
                 }
@@ -1206,19 +1220,80 @@ impl MetricsSummaryManager {
                 Ok(FailureRecord::Lost) => {
                     self.stats.lost_claims_total.fetch_add(1, Ordering::Relaxed);
                 }
-                Err(error) => {
-                    first_write_error.get_or_insert(error);
+                Err(error) if is_user_statement_error(&error) => {
+                    warn!(%error, "metrics rollup could not record a user failure");
                 }
+                Err(error) => break Err(db_err(error)),
             }
-        }
+        };
+        // A shared failure ends this pass. Already-issued work is cancelled
+        // and untouched claims can be reclaimed after the lease expires.
+        join_set.shutdown().await;
         if published {
             self.stats
                 .last_success_epoch_secs
                 .store(now_epoch_secs(), Ordering::Relaxed);
             *self.metrics_cache.write().await = None;
         }
-        first_write_error.map_or(Ok(()), Err)
+        result
     }
+}
+
+/// A constraint, invalid row value, or a row-level lock conflict may affect
+/// one user's publication. Transport, pool, and shared DB failures end the pass.
+fn is_user_statement_error(error: &sqlx::Error) -> bool {
+    let Some(error) = error.as_database_error() else {
+        return false;
+    };
+    error.is_unique_violation()
+        || error
+            .code()
+            .is_some_and(|code| code.starts_with("22") || code.starts_with("23") || code == "40001")
+        || error
+            .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+            .is_some_and(|error| matches!(error.number(), 1205 | 1213))
+}
+
+async fn compute_with_renewals<F>(
+    budget: Duration,
+    initial_delay: Duration,
+    compute: impl Future<Output = Result<Option<Vec<RollupEntry>>, ComputeError>>,
+    mut renew: impl FnMut() -> F,
+) -> Result<ComputeOutcome, ComputeError>
+where
+    F: Future<Output = Result<Renewal, sqlx::Error>>,
+{
+    let work = async {
+        tokio::pin!(compute);
+        let mut renewal_at = tokio::time::Instant::now() + initial_delay;
+
+        loop {
+            if renewal_at <= tokio::time::Instant::now() {
+                // Check a queued user's lease before polling its first query,
+                // including computations that can complete immediately.
+                match renew().await.map_err(ComputeError::Shared)? {
+                    Renewal::Held(expiry) => {
+                        renewal_at = tokio::time::Instant::now()
+                            + queue::renewal_delay(expiry, Utc::now().naive_utc());
+                    }
+                    Renewal::Inactive => return Ok(ComputeOutcome::Inactive),
+                    Renewal::Lost => return Ok(ComputeOutcome::Lost),
+                }
+                continue;
+            }
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(renewal_at) => {}
+                result = &mut compute => return Ok(match result? {
+                    Some(entries) => ComputeOutcome::Ready(entries),
+                    None => ComputeOutcome::Inactive,
+                }),
+            }
+        }
+    };
+    tokio::time::timeout(budget, work)
+        .await
+        .unwrap_or(Ok(ComputeOutcome::TimedOut))
 }
 
 // ── Family computation ────────────────────────────────────────────────────────
@@ -1384,6 +1459,53 @@ mod tests {
     /// Returns the family names that would be triggered by the given dirty mask.
     fn families_for_mask(mask: u64) -> Vec<&'static str> {
         refresh_families(mask).map(|family| family.family).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn renewed_computation_can_finish_after_the_initial_lease() {
+        let started = tokio::time::Instant::now();
+        let renewals = AtomicU64::new(0);
+        let result = compute_with_renewals(
+            Duration::from_secs(COMPUTE_TIMEOUT_DEFAULT_SECS),
+            queue::renewal_delay(
+                Utc::now().naive_utc() + queue::CLAIM_LEASE,
+                Utc::now().naive_utc(),
+            ),
+            async {
+                tokio::time::sleep(Duration::from_secs(65)).await;
+                tokio::time::sleep(Duration::from_secs(65)).await;
+                Ok(Some(Vec::new()))
+            },
+            || async {
+                renewals.fetch_add(1, Ordering::Relaxed);
+                Ok(Renewal::Held(Utc::now().naive_utc() + queue::CLAIM_LEASE))
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, ComputeOutcome::Ready(_)));
+        assert_eq!(renewals.load(Ordering::Relaxed), 1);
+        assert_eq!(started.elapsed(), Duration::from_secs(130));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn renewals_do_not_extend_the_compute_deadline() {
+        let started = tokio::time::Instant::now();
+        let renewals = AtomicU64::new(0);
+        let result = compute_with_renewals(
+            Duration::from_secs(200),
+            Duration::from_secs(90),
+            std::future::pending(),
+            || async {
+                renewals.fetch_add(1, Ordering::Relaxed);
+                Ok(Renewal::Held(Utc::now().naive_utc() + queue::CLAIM_LEASE))
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, ComputeOutcome::TimedOut));
+        assert_eq!(renewals.load(Ordering::Relaxed), 2);
+        assert_eq!(started.elapsed(), Duration::from_secs(200));
     }
 
     #[test]

@@ -1,9 +1,7 @@
 use super::{
-    db_err, refresh_families, ClaimedUser, MetricsSummaryManager, RollupEntry,
-    ROLLUP_FLUSH_CHUNK_ROWS,
+    refresh_families, ClaimedUser, MetricsSummaryManager, RollupEntry, ROLLUP_FLUSH_CHUNK_ROWS,
 };
 use chrono::{NaiveDateTime, TimeDelta, Utc};
-use memoria_core::MemoriaError;
 use sqlx::{MySql, QueryBuilder, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -60,7 +58,7 @@ impl StateRow {
 }
 
 impl MetricsSummaryManager {
-    pub(super) async fn claim_batch(&self) -> Result<Vec<ClaimedUser>, MemoriaError> {
+    pub(super) async fn claim_batch(&self) -> Result<Vec<ClaimedUser>, sqlx::Error> {
         let limit = self.effective_batch_size();
         let now = Utc::now().naive_utc();
         let candidates = sqlx::query_scalar::<_, String>(
@@ -74,21 +72,20 @@ impl MetricsSummaryManager {
         .bind(now)
         .bind(limit as i64)
         .fetch_all(&self.shared_pool)
-        .await
-        .map_err(db_err)?;
+        .await?;
         self.claim_users(candidates).await
     }
 
     pub(super) async fn claim_users(
         &self,
         mut candidates: Vec<String>,
-    ) -> Result<Vec<ClaimedUser>, MemoriaError> {
+    ) -> Result<Vec<ClaimedUser>, sqlx::Error> {
         if candidates.is_empty() {
             return Ok(Vec::new());
         }
         candidates.sort_unstable();
         candidates.dedup();
-        let mut tx = self.shared_pool.begin().await.map_err(db_err)?;
+        let mut tx = self.shared_pool.begin().await?;
         let active = lock_active_users(&mut tx, &candidates).await?;
         let rows = lock_state(&mut tx, &active).await?;
         let now = Utc::now().naive_utc();
@@ -139,25 +136,25 @@ impl MetricsSummaryManager {
                 ids.push_bind(&user.user_id);
             }
             ids.push_unseparated(")");
-            query.build().execute(&mut *tx).await.map_err(db_err)?;
+            query.build().execute(&mut *tx).await?;
         }
-        tx.commit().await.map_err(db_err)?;
+        tx.commit().await?;
         Ok(claimed)
     }
 
-    pub(super) async fn renew_claim(&self, user: &ClaimedUser) -> Result<Renewal, MemoriaError> {
+    pub(super) async fn renew_claim(&self, user: &ClaimedUser) -> Result<Renewal, sqlx::Error> {
         let ids = std::slice::from_ref(&user.user_id);
-        let mut tx = self.shared_pool.begin().await.map_err(db_err)?;
+        let mut tx = self.shared_pool.begin().await?;
         let active = lock_active_users(&mut tx, ids).await?;
         if active.is_empty() {
-            tx.rollback().await.map_err(db_err)?;
+            tx.rollback().await?;
             return Ok(Renewal::Inactive);
         }
         let rows = lock_state(&mut tx, &active).await?;
         // An expired lease can be renewed only if nobody else has installed
         // a new token. Claim and renewal take the same locks.
         if !owns_token(&rows, user) {
-            tx.rollback().await.map_err(db_err)?;
+            tx.rollback().await?;
             return Ok(Renewal::Lost);
         }
         let now = Utc::now().naive_utc();
@@ -171,9 +168,8 @@ impl MetricsSummaryManager {
         .bind(&user.user_id)
         .bind(&user.token)
         .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        tx.commit().await.map_err(db_err)?;
+        .await?;
+        tx.commit().await?;
         Ok(Renewal::Held(expires_at))
     }
 
@@ -181,22 +177,22 @@ impl MetricsSummaryManager {
         &self,
         user: &ClaimedUser,
         entries: &[RollupEntry],
-    ) -> Result<Publication, MemoriaError> {
+    ) -> Result<Publication, sqlx::Error> {
         let ids = std::slice::from_ref(&user.user_id);
-        let mut tx = self.shared_pool.begin().await.map_err(db_err)?;
+        let mut tx = self.shared_pool.begin().await?;
         let active = lock_active_users(&mut tx, ids).await?;
         if active.is_empty() {
-            tx.rollback().await.map_err(db_err)?;
+            tx.rollback().await?;
             return Ok(Publication::Inactive);
         }
         let rows = lock_state(&mut tx, &active).await?;
         let now = Utc::now().naive_utc();
         if !owns_token(&rows, user) {
-            tx.rollback().await.map_err(db_err)?;
+            tx.rollback().await?;
             return Ok(Publication::Lost);
         }
         if rows.iter().any(|row| !row.has_live_claim(now)) {
-            tx.rollback().await.map_err(db_err)?;
+            tx.rollback().await?;
             return Ok(Publication::Expired);
         }
 
@@ -212,7 +208,7 @@ impl MetricsSummaryManager {
                 names.push_bind(family);
             }
             names.push_unseparated(")");
-            query.build().execute(&mut *tx).await.map_err(db_err)?;
+            query.build().execute(&mut *tx).await?;
         }
 
         for chunk in entries.chunks(ROLLUP_FLUSH_CHUNK_ROWS) {
@@ -229,8 +225,8 @@ impl MetricsSummaryManager {
                     .push_bind(now);
             });
             if let Err(error) = query.build().execute(&mut *tx).await {
-                tx.rollback().await.map_err(db_err)?;
-                return Err(db_err(error));
+                tx.rollback().await?;
+                return Err(error);
             }
         }
 
@@ -256,9 +252,8 @@ impl MetricsSummaryManager {
         .bind(&user.user_id)
         .bind(&user.token)
         .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        tx.commit().await.map_err(db_err)?;
+        .await?;
+        tx.commit().await?;
         Ok(Publication::Committed)
     }
 
@@ -266,12 +261,12 @@ impl MetricsSummaryManager {
         &self,
         user: &ClaimedUser,
         error_kind: &str,
-    ) -> Result<FailureRecord, MemoriaError> {
+    ) -> Result<FailureRecord, sqlx::Error> {
         let ids = std::slice::from_ref(&user.user_id);
-        let mut tx = self.shared_pool.begin().await.map_err(db_err)?;
+        let mut tx = self.shared_pool.begin().await?;
         let active = lock_active_users(&mut tx, ids).await?;
         if active.is_empty() {
-            tx.rollback().await.map_err(db_err)?;
+            tx.rollback().await?;
             return Ok(FailureRecord::Inactive);
         }
         let rows = lock_state(&mut tx, &active).await?;
@@ -279,7 +274,7 @@ impl MetricsSummaryManager {
         // An expired attempt may schedule its retry if the token is still
         // current. It cannot change another worker's lease.
         if !owns_token(&rows, user) {
-            tx.rollback().await.map_err(db_err)?;
+            tx.rollback().await?;
             return Ok(FailureRecord::Lost);
         }
         // Reuse the persisted retry window. Foreground writes preserve the
@@ -305,9 +300,8 @@ impl MetricsSummaryManager {
         .bind(&user.user_id)
         .bind(&user.token)
         .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-        tx.commit().await.map_err(db_err)?;
+        .await?;
+        tx.commit().await?;
         Ok(FailureRecord::Recorded)
     }
 }
@@ -345,7 +339,7 @@ fn pending_after_refresh(
 async fn lock_active_users(
     tx: &mut Transaction<'_, MySql>,
     users: &[String],
-) -> Result<Vec<String>, MemoriaError> {
+) -> Result<Vec<String>, sqlx::Error> {
     let mut query = QueryBuilder::new(
         "SELECT user_id FROM mem_user_registry WHERE status = 'active' AND user_id IN (",
     );
@@ -354,17 +348,13 @@ async fn lock_active_users(
         ids.push_bind(user);
     }
     ids.push_unseparated(") ORDER BY user_id FOR UPDATE");
-    query
-        .build_query_scalar()
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db_err)
+    query.build_query_scalar().fetch_all(&mut **tx).await
 }
 
 async fn lock_state(
     tx: &mut Transaction<'_, MySql>,
     users: &[String],
-) -> Result<Vec<StateRow>, MemoriaError> {
+) -> Result<Vec<StateRow>, sqlx::Error> {
     if users.is_empty() {
         return Ok(Vec::new());
     }
@@ -377,7 +367,7 @@ async fn lock_state(
         ids.push_bind(user);
     }
     ids.push_unseparated(") FOR UPDATE");
-    let rows = query.build().fetch_all(&mut **tx).await.map_err(db_err)?;
+    let rows = query.build().fetch_all(&mut **tx).await?;
     rows.into_iter()
         .map(|row| {
             let unsigned = |column| {
@@ -396,7 +386,6 @@ async fn lock_state(
             })
         })
         .collect::<Result<_, sqlx::Error>>()
-        .map_err(db_err)
 }
 
 #[cfg(test)]
@@ -578,10 +567,14 @@ mod tests {
 
         // The old row was already deleted inside the transaction when an
         // INSERT with duplicate primary keys fails. It must remain visible.
-        assert!(manager
+        let row_error = manager
             .publish_rollups(&current, &[memory_total(33), memory_total(44)])
             .await
-            .is_err());
+            .unwrap_err();
+        assert!(
+            super::super::is_user_statement_error(&row_error),
+            "{row_error}"
+        );
         let summary = sqlx::query_scalar::<_, i64>(
             "SELECT value FROM mem_metrics_user_rollups WHERE user_id = 'active' AND family = 'memory_total'",
         )
@@ -690,6 +683,70 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(status, "inactive");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires MatrixOne"]
+    async fn database_shared_pool_timeout_ends_a_claimed_batch_and_recovery_drains_it() {
+        let (mut manager, context) = database_fixture().await;
+        let users: Vec<_> = (0..32)
+            .map(|index| format!("shared-fault-{index:02}"))
+            .collect();
+        for user in &users {
+            seed_pending(&manager, user, "active").await;
+        }
+        // A legacy pending row with an empty mask lets the test hit the
+        // publication path without provisioning 32 separate user databases.
+        sqlx::query("UPDATE mem_metrics_user_state SET pending_mask = 0")
+            .execute(&manager.shared_pool)
+            .await
+            .unwrap();
+        manager.shared_pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_millis(150))
+            .connect(context.shared_db_url())
+            .await
+            .unwrap();
+
+        let claimed = manager.claim_users(users.clone()).await.unwrap();
+        assert_eq!(claimed.len(), users.len());
+        let held = manager.shared_pool.acquire().await.unwrap();
+        let error = manager.refresh_claimed(claimed).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains(&sqlx::Error::PoolTimedOut.to_string()));
+        assert_eq!(manager.refresh_stats().publication_attempts_total, 1);
+        drop(held);
+
+        let held_claims = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM mem_metrics_user_state WHERE claim_token IS NOT NULL AND last_error_kind IS NULL",
+        )
+        .fetch_one(&manager.shared_pool)
+        .await
+        .unwrap();
+        assert_eq!(held_claims, users.len() as i64);
+        sqlx::query("UPDATE mem_metrics_user_state SET claim_expires_at = ?")
+            .bind(Utc::now().naive_utc() - TimeDelta::seconds(1))
+            .execute(&manager.shared_pool)
+            .await
+            .unwrap();
+        let reclaimed = manager.claim_users(users.clone()).await.unwrap();
+        assert_eq!(reclaimed.len(), users.len());
+        manager.refresh_claimed(reclaimed).await.unwrap();
+        assert_eq!(
+            manager.refresh_stats().publication_attempts_total,
+            1 + users.len() as u64
+        );
+        assert!(manager.claim_batch().await.unwrap().is_empty());
+
+        let router = context.router();
+        router.shared_pool().close().await;
+        assert!(matches!(
+            router.active_user_store(&users[0]).await,
+            Err(memoria_storage::router::ActiveUserStoreError::Registry(
+                sqlx::Error::PoolClosed
+            ))
+        ));
     }
 
     #[tokio::test]
