@@ -28,6 +28,13 @@ pub(super) enum Renewal {
     Lost,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum FailureRecord {
+    Recorded,
+    Inactive,
+    Lost,
+}
+
 pub(super) fn renewal_delay(expiry: NaiveDateTime, now: NaiveDateTime) -> Duration {
     (expiry - now)
         .to_std()
@@ -259,17 +266,21 @@ impl MetricsSummaryManager {
         &self,
         user: &ClaimedUser,
         error_kind: &str,
-    ) -> Result<bool, MemoriaError> {
+    ) -> Result<FailureRecord, MemoriaError> {
         let ids = std::slice::from_ref(&user.user_id);
         let mut tx = self.shared_pool.begin().await.map_err(db_err)?;
         let active = lock_active_users(&mut tx, ids).await?;
+        if active.is_empty() {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(FailureRecord::Inactive);
+        }
         let rows = lock_state(&mut tx, &active).await?;
         let now = Utc::now().naive_utc();
         // An expired attempt may schedule its retry if the token is still
         // current. It cannot change another worker's lease.
         if !owns_token(&rows, user) {
             tx.rollback().await.map_err(db_err)?;
-            return Ok(false);
+            return Ok(FailureRecord::Lost);
         }
         // Reuse the persisted retry window. Foreground writes preserve the
         // retry timestamp while an error is outstanding.
@@ -297,7 +308,7 @@ impl MetricsSummaryManager {
         .await
         .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
-        Ok(true)
+        Ok(FailureRecord::Recorded)
     }
 }
 
@@ -545,7 +556,10 @@ mod tests {
             Publication::Lost
         );
         assert_eq!(manager.renew_claim(&old).await.unwrap(), Renewal::Lost);
-        assert!(!manager.record_user_error(&old, "stale").await.unwrap());
+        assert_eq!(
+            manager.record_user_error(&old, "stale").await.unwrap(),
+            FailureRecord::Lost
+        );
 
         // A concurrent mutation must survive publication of the older snapshot.
         manager
@@ -577,10 +591,13 @@ mod tests {
         assert_eq!(summary, 22);
 
         expire_claim(&manager, "active").await;
-        assert!(manager
-            .record_user_error(&current, "publish_failed")
-            .await
-            .unwrap());
+        assert_eq!(
+            manager
+                .record_user_error(&current, "publish_failed")
+                .await
+                .unwrap(),
+            FailureRecord::Recorded
+        );
         let read_retry_at = || {
             sqlx::query_scalar::<_, NaiveDateTime>(
                 "SELECT next_eligible_at FROM mem_metrics_user_state WHERE user_id = 'active'",
@@ -651,6 +668,13 @@ mod tests {
         assert_eq!(
             manager.renew_claim(&deactivated).await.unwrap(),
             Renewal::Inactive
+        );
+        assert_eq!(
+            manager
+                .record_user_error(&deactivated, "compute_failed")
+                .await
+                .unwrap(),
+            FailureRecord::Inactive
         );
 
         let router = manager.service.db_router.as_ref().unwrap();

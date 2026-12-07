@@ -42,7 +42,7 @@ use chrono::{NaiveDateTime, Utc};
 use memoria_core::{MemoriaError, MemoryType, FEEDBACK_SIGNALS};
 use memoria_service::MemoryService;
 use memoria_storage::SqlMemoryStore;
-use queue::{Publication, Renewal};
+use queue::{FailureRecord, Publication, Renewal};
 use sqlx::{MySqlPool, Row};
 use std::{
     collections::BTreeMap,
@@ -1122,8 +1122,8 @@ impl MetricsSummaryManager {
                 }
             }
         };
-        // Keep the existing 120-second budget, measured from the start of
-        // computation instead of from the time the whole batch was claimed.
+        // Bound the compute attempt to one lease length from the time this
+        // user starts processing.
         tokio::time::timeout(queue::CLAIM_LEASE, work)
             .await
             .unwrap_or(Ok(ComputeOutcome::TimedOut))
@@ -1202,7 +1202,10 @@ impl MetricsSummaryManager {
                 }
             };
             match self.record_user_error(&user, error_kind).await {
-                Ok(_) => {}
+                Ok(FailureRecord::Recorded | FailureRecord::Inactive) => {}
+                Ok(FailureRecord::Lost) => {
+                    self.stats.lost_claims_total.fetch_add(1, Ordering::Relaxed);
+                }
                 Err(error) => {
                     first_write_error.get_or_insert(error);
                 }
