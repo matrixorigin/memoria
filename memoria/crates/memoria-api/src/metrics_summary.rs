@@ -42,7 +42,7 @@ use chrono::{NaiveDateTime, Utc};
 use memoria_core::{MemoriaError, MemoryType, FEEDBACK_SIGNALS};
 use memoria_service::MemoryService;
 use memoria_storage::{router::ActiveUserStoreError, PoolHealthLevel, SqlMemoryStore};
-use queue::{FailureRecord, Publication, Renewal};
+use queue::{FailureRecord, Publication, Renewal, MAX_STATE_ROWS_PER_USER};
 use sqlx::{MySqlPool, Row};
 use std::{
     collections::BTreeMap,
@@ -77,6 +77,7 @@ const DEDUPED_STATE_SUBQUERY: &str = r#"SELECT
            user_id,
            COALESCE(CAST(BIT_OR(pending_mask) AS UNSIGNED), 0) AS pending_mask,
            MAX(CASE WHEN has_pending = 1 OR pending_mask <> 0 THEN 1 ELSE 0 END) AS has_pending,
+           COUNT(*) AS physical_rows,
            MAX(refreshed_at) AS refreshed_at
        FROM mem_metrics_user_state
        GROUP BY user_id"#;
@@ -426,6 +427,7 @@ pub struct GlobalSummaryMetrics {
     pub ready_users_total: i64,
     pub dirty_users_total: i64,
     pub missing_users_total: i64,
+    pub oversized_users_total: i64,
     pub oldest_ready_refresh_age_secs: Option<i64>,
     // ── Error health (exposed via /metrics) ──
     pub error_counts_by_kind: BTreeMap<String, i64>,
@@ -652,11 +654,15 @@ impl MetricsSummaryManager {
         let outcome = self
             .upsert_user_state_locked(user_id, mask, eligible_at, now)
             .await?;
-        if outcome.duplicate_rows_seen > 0 {
+        if outcome.duplicate_rows_seen >= MAX_STATE_ROWS_PER_USER as u64 {
             warn!(
-                user_id,
                 duplicate_rows = outcome.duplicate_rows_seen,
-                "mem_metrics_user_state already contains duplicate rows for user; using logical row semantics"
+                "metrics state row limit exceeded; skipping dirty update"
+            );
+        } else if outcome.duplicate_rows_seen > 0 {
+            warn!(
+                duplicate_rows = outcome.duplicate_rows_seen,
+                "mem_metrics_user_state contains duplicate rows; using logical row semantics"
             );
         }
         Ok(())
@@ -724,12 +730,14 @@ impl MetricsSummaryManager {
                    COUNT(*) AS total_users,
                    COUNT(CASE WHEN s.user_id IS NULL THEN 1 END) AS missing_users,
                    COUNT(CASE WHEN s.user_id IS NOT NULL AND s.has_pending = 1 THEN 1 END) AS dirty_users,
-                   COUNT(CASE WHEN s.user_id IS NOT NULL AND s.has_pending = 0 THEN 1 END) AS ready_users
+                   COUNT(CASE WHEN s.user_id IS NOT NULL AND s.has_pending = 0 THEN 1 END) AS ready_users,
+                   COUNT(CASE WHEN s.physical_rows > ? THEN 1 END) AS oversized_users
                 FROM mem_user_registry r
                 LEFT JOIN ({DEDUPED_STATE_SUBQUERY}) s ON s.user_id = r.user_id
                 WHERE r.status = 'active'"#
         );
         let coverage = sqlx::query(&coverage_sql)
+            .bind(MAX_STATE_ROWS_PER_USER as i64)
             .fetch_one(&self.shared_pool)
             .await
             .map_err(db_err)?;
@@ -820,6 +828,7 @@ impl MetricsSummaryManager {
             ready_users_total: optional_i64(&coverage, "ready_users"),
             dirty_users_total: optional_i64(&coverage, "dirty_users"),
             missing_users_total: optional_i64(&coverage, "missing_users"),
+            oversized_users_total: optional_i64(&coverage, "oversized_users"),
             oldest_ready_refresh_age_secs: clamp_metric_age(
                 oldest_refresh
                     .try_get::<Option<i64>, _>("oldest_age")
@@ -1009,6 +1018,14 @@ impl MetricsSummaryManager {
             .try_get::<i64, _>("row_count")
             .or_else(|_| aggregate.try_get::<u64, _>("row_count").map(|v| v as i64))
             .map_err(db_err)? as u64;
+
+        if row_count > MAX_STATE_ROWS_PER_USER as u64 {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(StateUpsertOutcome {
+                inserted: false,
+                duplicate_rows_seen: row_count - 1,
+            });
+        }
 
         let outcome = if row_count == 0 {
             sqlx::query(MARK_USER_DIRTY_INSERT_SQL)

@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 pub(super) const CLAIM_LEASE: Duration = Duration::from_secs(120);
+// Small legacy duplicates can still be merged. Larger sets require data repair;
+// the worker must not buffer or update them.
+pub(super) const MAX_STATE_ROWS_PER_USER: usize = 64;
 const CLAIM_RENEWAL_MARGIN: Duration = Duration::from_secs(30);
 const FAILURE_RETRY_MIN: i64 = 5;
 const FAILURE_RETRY_MAX: i64 = 300;
@@ -64,13 +67,23 @@ impl MetricsSummaryManager {
             return Ok(Vec::new());
         }
         let now = Utc::now().naive_utc();
+        // Rank logical users, and count all their rows before checking timing.
+        // Pending or leased subsets cannot hide an oversized group.
         let candidates = sqlx::query_scalar::<_, String>(
-            r#"SELECT s.user_id FROM mem_metrics_user_state s
+            r#"SELECT s.user_id
+               FROM (
+                   SELECT user_id, MIN(CASE WHEN has_pending = 1 THEN next_eligible_at END) AS due_at,
+                          MAX(claim_expires_at) AS lease_until
+                   FROM mem_metrics_user_state
+                   GROUP BY user_id
+                   HAVING COUNT(*) <= ?
+               ) s
                INNER JOIN mem_user_registry r ON s.user_id = r.user_id
-               WHERE r.status = 'active' AND s.has_pending = 1 AND s.next_eligible_at <= ?
-                 AND (s.claim_expires_at IS NULL OR s.claim_expires_at <= ?)
-               ORDER BY s.next_eligible_at, s.user_id LIMIT ?"#,
+               WHERE r.status = 'active' AND s.due_at <= ?
+                 AND (s.lease_until IS NULL OR s.lease_until <= ?)
+               ORDER BY s.due_at, s.user_id LIMIT ?"#,
         )
+        .bind(MAX_STATE_ROWS_PER_USER as i64)
         .bind(now)
         .bind(now)
         .bind(limit as i64)
@@ -369,9 +382,18 @@ async fn lock_state(
     for user in users {
         ids.push_bind(user);
     }
-    ids.push_unseparated(") FOR UPDATE");
+    let max_rows = users.len() * MAX_STATE_ROWS_PER_USER;
+    ids.push_unseparated(") LIMIT ");
+    query.push_bind((max_rows + 1) as i64).push(" FOR UPDATE");
     let rows = query.build().fetch_all(&mut **tx).await?;
-    rows.into_iter()
+    if rows.len() > max_rows {
+        // The result may be truncated. Do not use any rows to authorize writes.
+        tracing::warn!(max_rows, "metrics state lock read exceeded its row limit");
+        return Ok(Vec::new());
+    }
+
+    let mut rows = rows
+        .into_iter()
         .map(|row| {
             let unsigned = |column| {
                 row.try_get::<u64, _>(column)
@@ -388,7 +410,27 @@ async fn lock_state(
                 last_error_at: row.try_get("last_error_at")?,
             })
         })
-        .collect::<Result<_, sqlx::Error>>()
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+
+    // A single user's rows may exceed its limit even if the batch fits. Keep
+    // other users whose full state was fetched and skip writes for that user.
+    let mut counts = BTreeMap::new();
+    for row in &rows {
+        *counts.entry(row.user_id.as_str()).or_insert(0) += 1;
+    }
+    let oversized: BTreeSet<_> = counts
+        .into_iter()
+        .filter(|(_, count)| *count > MAX_STATE_ROWS_PER_USER)
+        .map(|(id, _)| id.to_owned())
+        .collect();
+    if !oversized.is_empty() {
+        tracing::warn!(
+            users = oversized.len(),
+            "metrics state has oversized duplicate groups"
+        );
+        rows.retain(|row| !oversized.contains(&row.user_id));
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -487,6 +529,117 @@ mod tests {
             bucket: "__total__".into(),
             value,
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires MatrixOne"]
+    async fn database_oversized_state_is_skipped_without_starving_healthy_users() {
+        let (manager, _context) = database_fixture().await;
+        for user in ["oversized", "legacy", "healthy"] {
+            seed_pending(&manager, user, "active").await;
+        }
+        let previous_claim = manager
+            .claim_users(vec!["oversized".into()])
+            .await
+            .unwrap()
+            .pop()
+            .unwrap();
+        expire_claim(&manager, "oversized").await;
+
+        // Only this isolated database's fixture drops the uniqueness constraint.
+        // The incident was readable on MatrixOne despite catalog uniqueness.
+        let pool = &manager.shared_pool;
+        sqlx::raw_sql(
+            "CREATE TABLE duplicate_state AS SELECT * FROM mem_metrics_user_state;
+             DROP TABLE mem_metrics_user_state;
+             ALTER TABLE duplicate_state RENAME TO mem_metrics_user_state;",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(&format!(
+            "INSERT INTO mem_metrics_user_state
+             SELECT s.* FROM (SELECT * FROM mem_metrics_user_state WHERE user_id = 'oversized') s
+             CROSS JOIN generate_series(1, {MAX_STATE_ROWS_PER_USER}) AS copies",
+        ))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO mem_metrics_user_state
+             SELECT * FROM mem_metrics_user_state WHERE user_id = 'legacy'",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+
+        assert!(manager
+            .claim_users(vec!["oversized".into()])
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            manager.renew_claim(&previous_claim).await.unwrap(),
+            Renewal::Lost
+        );
+        assert_eq!(
+            manager.publish_rollups(&previous_claim, &[]).await.unwrap(),
+            Publication::Lost
+        );
+        assert_eq!(
+            manager
+                .record_user_error(&previous_claim, "stale")
+                .await
+                .unwrap(),
+            FailureRecord::Lost
+        );
+        manager
+            .mark_user_dirty("oversized", DirtyMask::FEEDBACK)
+            .await
+            .unwrap();
+        let stats = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT COUNT(*), COUNT(CASE WHEN change_version <> 1 THEN 1 END)
+             FROM mem_metrics_user_state WHERE user_id = 'oversized'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(stats, (MAX_STATE_ROWS_PER_USER as i64 + 1, 0));
+
+        let mixed = manager
+            .claim_users(vec!["oversized".into(), "healthy".into()])
+            .await
+            .unwrap();
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0].user_id, "healthy");
+        expire_claim(&manager, "healthy").await;
+
+        let ready = manager.claim_batch().await.unwrap();
+        assert_eq!(
+            ready
+                .iter()
+                .map(|user| user.user_id.as_str())
+                .collect::<Vec<_>>(),
+            ["healthy", "legacy"]
+        );
+        for user in &ready {
+            assert_eq!(
+                manager
+                    .publish_rollups(user, &[memory_total(2)])
+                    .await
+                    .unwrap(),
+                Publication::Committed
+            );
+        }
+        assert!(manager.claim_batch().await.unwrap().is_empty());
+        assert_eq!(
+            manager
+                .load_global_metrics()
+                .await
+                .unwrap()
+                .oversized_users_total,
+            1
+        );
     }
 
     #[tokio::test]
