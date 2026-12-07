@@ -1,15 +1,39 @@
 use super::{
-    db_err, ClaimedUser, DirtyMask, MetricsSummaryManager, RollupEntry, FAMILY_REGISTRY,
+    db_err, refresh_families, ClaimedUser, MetricsSummaryManager, RollupEntry,
     ROLLUP_FLUSH_CHUNK_ROWS,
 };
 use chrono::{NaiveDateTime, TimeDelta, Utc};
 use memoria_core::MemoriaError;
 use sqlx::{MySql, QueryBuilder, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
-const CLAIM_LEASE: TimeDelta = TimeDelta::seconds(120);
+pub(super) const CLAIM_LEASE: Duration = Duration::from_secs(120);
+const CLAIM_RENEWAL_MARGIN: Duration = Duration::from_secs(30);
 const FAILURE_RETRY_MIN: i64 = 5;
 const FAILURE_RETRY_MAX: i64 = 300;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Publication {
+    Committed,
+    Expired,
+    Inactive,
+    Lost,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Renewal {
+    Held(NaiveDateTime),
+    Inactive,
+    Lost,
+}
+
+pub(super) fn renewal_delay(expiry: NaiveDateTime, now: NaiveDateTime) -> Duration {
+    (expiry - now)
+        .to_std()
+        .unwrap_or_default()
+        .saturating_sub(CLAIM_RENEWAL_MARGIN)
+}
 
 struct StateRow {
     user_id: String,
@@ -61,6 +85,7 @@ impl MetricsSummaryManager {
         let active = lock_active_users(&mut tx, &candidates).await?;
         let rows = lock_state(&mut tx, &active).await?;
         let now = Utc::now().naive_utc();
+        let expires_at = now + CLAIM_LEASE;
         let token = uuid::Uuid::new_v4().to_string();
 
         // A legacy table can have multiple physical rows per user. Claim the
@@ -82,6 +107,7 @@ impl MetricsSummaryManager {
                     claimed_version: 0,
                     claimed_mask: 0,
                     token: token.clone(),
+                    expires_at,
                 });
             user.claimed_version = user.claimed_version.max(row.version);
             user.claimed_mask |= row.pending_mask;
@@ -97,7 +123,7 @@ impl MetricsSummaryManager {
             query
                 .push_bind(&token)
                 .push(", claim_expires_at = ")
-                .push_bind(now + CLAIM_LEASE)
+                .push_bind(expires_at)
                 .push(", updated_at = ")
                 .push_bind(now)
                 .push(" WHERE user_id IN (");
@@ -112,25 +138,62 @@ impl MetricsSummaryManager {
         Ok(claimed)
     }
 
+    pub(super) async fn renew_claim(&self, user: &ClaimedUser) -> Result<Renewal, MemoriaError> {
+        let ids = std::slice::from_ref(&user.user_id);
+        let mut tx = self.shared_pool.begin().await.map_err(db_err)?;
+        let active = lock_active_users(&mut tx, ids).await?;
+        if active.is_empty() {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(Renewal::Inactive);
+        }
+        let rows = lock_state(&mut tx, &active).await?;
+        // An expired lease can be renewed only if nobody else has installed
+        // a new token. Claim and renewal take the same locks.
+        if !owns_token(&rows, user) {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(Renewal::Lost);
+        }
+        let now = Utc::now().naive_utc();
+        let expires_at = now + CLAIM_LEASE;
+        sqlx::query(
+            r#"UPDATE mem_metrics_user_state SET claim_expires_at = ?, updated_at = ?
+               WHERE user_id = ? AND claim_token = ?"#,
+        )
+        .bind(expires_at)
+        .bind(now)
+        .bind(&user.user_id)
+        .bind(&user.token)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(Renewal::Held(expires_at))
+    }
+
     pub(super) async fn publish_rollups(
         &self,
         user: &ClaimedUser,
         entries: &[RollupEntry],
-    ) -> Result<bool, MemoriaError> {
+    ) -> Result<Publication, MemoriaError> {
         let ids = std::slice::from_ref(&user.user_id);
         let mut tx = self.shared_pool.begin().await.map_err(db_err)?;
         let active = lock_active_users(&mut tx, ids).await?;
+        if active.is_empty() {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(Publication::Inactive);
+        }
         let rows = lock_state(&mut tx, &active).await?;
         let now = Utc::now().naive_utc();
-        if !owns_claim(&rows, user, now) {
+        if !owns_token(&rows, user) {
             tx.rollback().await.map_err(db_err)?;
-            return Ok(false);
+            return Ok(Publication::Lost);
+        }
+        if rows.iter().any(|row| !row.has_live_claim(now)) {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(Publication::Expired);
         }
 
-        let mask = DirtyMask(user.claimed_mask);
-        let families: Vec<_> = FAMILY_REGISTRY
-            .iter()
-            .filter(|family| mask.contains(family.trigger))
+        let families: Vec<_> = refresh_families(user.claimed_mask)
             .map(|family| family.family)
             .collect();
         if !families.is_empty() {
@@ -165,10 +228,12 @@ impl MetricsSummaryManager {
         }
 
         let version = rows.iter().map(|row| row.version).max().unwrap_or_default();
-        let mut pending = rows.iter().fold(0, |mask, row| mask | row.pending_mask);
-        if version == user.claimed_version {
-            pending &= !user.claimed_mask;
-        }
+        let pending = pending_after_refresh(
+            rows.iter().fold(0, |mask, row| mask | row.pending_mask),
+            version,
+            user.claimed_version,
+            user.claimed_mask,
+        );
         sqlx::query(
             r#"UPDATE mem_metrics_user_state SET
                    pending_mask = ?, has_pending = ?, last_refreshed_version = ?,
@@ -187,7 +252,7 @@ impl MetricsSummaryManager {
         .await
         .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
-        Ok(true)
+        Ok(Publication::Committed)
     }
 
     pub(super) async fn record_user_error(
@@ -200,12 +265,14 @@ impl MetricsSummaryManager {
         let active = lock_active_users(&mut tx, ids).await?;
         let rows = lock_state(&mut tx, &active).await?;
         let now = Utc::now().naive_utc();
-        if !owns_claim(&rows, user, now) {
+        // An expired attempt may schedule its retry if the token is still
+        // current. It cannot change another worker's lease.
+        if !owns_token(&rows, user) {
             tx.rollback().await.map_err(db_err)?;
             return Ok(false);
         }
-        // Reuse the persisted retry window. The foreground dirty path
-        // preserves that window when an error is outstanding.
+        // Reuse the persisted retry window. Foreground writes preserve the
+        // retry timestamp while an error is outstanding.
         let previous = rows
             .iter()
             .filter_map(|row| row.last_error_at.map(|last| row.eligible_at - last))
@@ -216,7 +283,7 @@ impl MetricsSummaryManager {
         sqlx::query(
             r#"UPDATE mem_metrics_user_state SET
                    last_error_kind = ?, last_error_at = ?,
-                   next_eligible_at = GREATEST(next_eligible_at, ?),
+                   next_eligible_at = ?,
                    claim_token = NULL, claim_expires_at = NULL, updated_at = ?
                WHERE user_id = ? AND claim_token = ?"#,
         )
@@ -242,11 +309,24 @@ fn retry_delay(previous: TimeDelta, jitter: i64) -> TimeDelta {
     TimeDelta::seconds((base + jitter % (base / 4 + 1)).min(FAILURE_RETRY_MAX))
 }
 
-fn owns_claim(rows: &[StateRow], user: &ClaimedUser, now: NaiveDateTime) -> bool {
+fn owns_token(rows: &[StateRow], user: &ClaimedUser) -> bool {
     !rows.is_empty()
         && rows
             .iter()
-            .all(|row| row.token.as_deref() == Some(user.token.as_str()) && row.has_live_claim(now))
+            .all(|row| row.token.as_deref() == Some(user.token.as_str()))
+}
+
+fn pending_after_refresh(
+    pending: u64,
+    current_version: u64,
+    claimed_version: u64,
+    claimed_mask: u64,
+) -> u64 {
+    if current_version == claimed_version {
+        pending & !claimed_mask
+    } else {
+        pending
+    }
 }
 
 // Same lock order as mark_user_dirty. Acquiring the registry lock first
@@ -311,6 +391,38 @@ async fn lock_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metrics_summary::{ComputeOutcome, DirtyMask};
+
+    #[test]
+    fn only_the_claimed_bits_of_the_claimed_version_are_cleared() {
+        let pending = (DirtyMask::MEMORY | DirtyMask::FEEDBACK).0;
+        assert_eq!(
+            pending_after_refresh(pending, 4, 4, DirtyMask::MEMORY.0),
+            DirtyMask::FEEDBACK.0
+        );
+        assert_eq!(
+            pending_after_refresh(pending, 5, 4, DirtyMask::MEMORY.0),
+            pending
+        );
+        assert_eq!(pending_after_refresh(pending, 4, 4, DirtyMask::FULL.0), 0);
+    }
+
+    #[test]
+    fn queued_claims_request_renewal_before_they_expire() {
+        let now = Utc::now().naive_utc();
+        assert_eq!(
+            renewal_delay(now + CLAIM_LEASE, now),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            renewal_delay(now + TimeDelta::seconds(12), now),
+            Duration::ZERO
+        );
+        assert_eq!(
+            renewal_delay(now - TimeDelta::seconds(1), now),
+            Duration::ZERO
+        );
+    }
 
     #[test]
     fn retry_delay_grows_and_is_bounded() {
@@ -400,12 +512,39 @@ mod tests {
         assert!(manager.claim_batch().await.unwrap().is_empty());
 
         expire_claim(&manager, "active").await;
+        assert_eq!(
+            manager
+                .publish_rollups(&old, &[memory_total(8)])
+                .await
+                .unwrap(),
+            Publication::Expired
+        );
+        // Give the queued attempt an empty mask so the test exercises
+        // renewal before computation without needing a separate user DB.
+        let queued = ClaimedUser {
+            user_id: old.user_id.clone(),
+            claimed_version: old.claimed_version,
+            claimed_mask: 0,
+            token: old.token.clone(),
+            expires_at: Utc::now().naive_utc() - TimeDelta::seconds(1),
+        };
+        assert!(matches!(
+            manager.compute_with_lease(&queued).await.unwrap(),
+            ComputeOutcome::Ready(entries) if entries.is_empty()
+        ));
+        assert!(manager.claim_batch().await.unwrap().is_empty());
+
+        expire_claim(&manager, "active").await;
         let winner = manager.claim_batch().await.unwrap().pop().unwrap();
         assert_ne!(old.token, winner.token);
-        assert!(!manager
-            .publish_rollups(&old, &[memory_total(11)])
-            .await
-            .unwrap());
+        assert_eq!(
+            manager
+                .publish_rollups(&old, &[memory_total(11)])
+                .await
+                .unwrap(),
+            Publication::Lost
+        );
+        assert_eq!(manager.renew_claim(&old).await.unwrap(), Renewal::Lost);
         assert!(!manager.record_user_error(&old, "stale").await.unwrap());
 
         // A concurrent mutation must survive publication of the older snapshot.
@@ -413,10 +552,13 @@ mod tests {
             .mark_user_dirty("active", DirtyMask::MEMORY)
             .await
             .unwrap();
-        assert!(manager
-            .publish_rollups(&winner, &[memory_total(22)])
-            .await
-            .unwrap());
+        assert_eq!(
+            manager
+                .publish_rollups(&winner, &[memory_total(22)])
+                .await
+                .unwrap(),
+            Publication::Committed
+        );
         let current = manager.claim_batch().await.unwrap().pop().unwrap();
         assert!(current.claimed_version > winner.claimed_version);
 
@@ -434,21 +576,27 @@ mod tests {
         .unwrap();
         assert_eq!(summary, 22);
 
+        expire_claim(&manager, "active").await;
         assert!(manager
             .record_user_error(&current, "publish_failed")
             .await
             .unwrap());
-        manager
+        let read_retry_at = || {
+            sqlx::query_scalar::<_, NaiveDateTime>(
+                "SELECT next_eligible_at FROM mem_metrics_user_state WHERE user_id = 'active'",
+            )
+            .fetch_one(pool)
+        };
+        let retry_at = read_retry_at().await.unwrap();
+        let mut foreground = manager.clone();
+        foreground.refresh_debounce = Duration::from_secs(30);
+        foreground
             .mark_user_dirty("active", DirtyMask::MEMORY)
             .await
             .unwrap();
+        let current_retry_at = read_retry_at().await.unwrap();
+        assert_eq!(current_retry_at, retry_at);
         assert!(manager.claim_batch().await.unwrap().is_empty());
-        let retry_at = sqlx::query_scalar::<_, NaiveDateTime>(
-            "SELECT next_eligible_at FROM mem_metrics_user_state WHERE user_id = 'active'",
-        )
-        .fetch_one(pool)
-        .await
-        .unwrap();
         assert!(retry_at > Utc::now().naive_utc());
 
         // Simulate the retry becoming due and check that a committed refresh
@@ -461,10 +609,13 @@ mod tests {
         .await
         .unwrap();
         let retried = manager.claim_batch().await.unwrap().pop().unwrap();
-        assert!(manager
-            .publish_rollups(&retried, &[memory_total(55)])
-            .await
-            .unwrap());
+        assert_eq!(
+            manager
+                .publish_rollups(&retried, &[memory_total(55)])
+                .await
+                .unwrap(),
+            Publication::Committed
+        );
         assert!(manager.claim_batch().await.unwrap().is_empty());
         let error = sqlx::query_scalar::<_, Option<String>>(
             "SELECT last_error_kind FROM mem_metrics_user_state WHERE user_id = 'active'",
@@ -480,6 +631,27 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(feedback, 9);
+
+        manager
+            .mark_user_dirty("active", DirtyMask::MEMORY)
+            .await
+            .unwrap();
+        let deactivated = manager.claim_batch().await.unwrap().pop().unwrap();
+        sqlx::query("UPDATE mem_user_registry SET status = 'inactive' WHERE user_id = 'active'")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            manager
+                .publish_rollups(&deactivated, &[memory_total(66)])
+                .await
+                .unwrap(),
+            Publication::Inactive
+        );
+        assert_eq!(
+            manager.renew_claim(&deactivated).await.unwrap(),
+            Renewal::Inactive
+        );
 
         let router = manager.service.db_router.as_ref().unwrap();
         assert!(router

@@ -42,6 +42,7 @@ use chrono::{NaiveDateTime, Utc};
 use memoria_core::{MemoriaError, MemoryType, FEEDBACK_SIGNALS};
 use memoria_service::MemoryService;
 use memoria_storage::SqlMemoryStore;
+use queue::{Publication, Renewal};
 use sqlx::{MySqlPool, Row};
 use std::{
     collections::BTreeMap,
@@ -101,12 +102,14 @@ const MARK_USER_DIRTY_AGGREGATE_SQL: &str = r#"SELECT
                COUNT(*) AS row_count
            FROM mem_metrics_user_state
            WHERE user_id = ?"#;
+// Give MatrixOne's CASE a microsecond-precision parameter. Otherwise a
+// prepared update can truncate a retry timestamp even on the other branch.
 const MARK_USER_DIRTY_UPDATE_SQL: &str = r#"UPDATE mem_metrics_user_state SET
                pending_mask = ?,
                has_pending = 1,
                change_version = ?,
-               next_eligible_at = CASE WHEN last_error_at IS NULL THEN ?
-                                       ELSE GREATEST(next_eligible_at, ?) END,
+               next_eligible_at = CASE WHEN last_error_at IS NULL THEN CAST(? AS DATETIME(6))
+                                       ELSE next_eligible_at END,
                updated_at = ?
            WHERE user_id = ?"#;
 
@@ -460,6 +463,20 @@ struct ClaimedUser {
     claimed_version: u64,
     claimed_mask: u64,
     token: String,
+    expires_at: NaiveDateTime,
+}
+
+enum ComputeOutcome {
+    Ready(Vec<RollupEntry>),
+    Inactive,
+    Lost,
+    TimedOut,
+}
+
+fn refresh_families(mask: u64) -> impl Iterator<Item = &'static FamilyDef> {
+    FAMILY_REGISTRY
+        .iter()
+        .filter(move |family| DirtyMask(mask).contains(family.trigger))
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1021,7 +1038,6 @@ impl MetricsSummaryManager {
                 .bind(merged_pending_mask | mask.0)
                 .bind(max_change_version.saturating_add(1))
                 .bind(eligible_at)
-                .bind(eligible_at)
                 .bind(now)
                 .bind(user_id)
                 .execute(&mut *tx)
@@ -1046,13 +1062,8 @@ impl MetricsSummaryManager {
         &self,
         user: &ClaimedUser,
     ) -> Result<Option<Vec<RollupEntry>>, MemoriaError> {
-        let mask = DirtyMask(user.claimed_mask);
-        let families_needed: Vec<&FamilyDef> = FAMILY_REGISTRY
-            .iter()
-            .filter(|f| mask.contains(f.trigger) || mask.contains(DirtyMask::FULL))
-            .collect();
-
-        if families_needed.is_empty() {
+        let mut families_needed = refresh_families(user.claimed_mask).peekable();
+        if families_needed.peek().is_none() {
             return Ok(Some(Vec::new()));
         }
 
@@ -1084,6 +1095,40 @@ impl MetricsSummaryManager {
         Ok(Some(entries))
     }
 
+    async fn compute_with_lease(&self, user: &ClaimedUser) -> Result<ComputeOutcome, MemoriaError> {
+        let work = async {
+            let compute = self.compute_user_rollups(user);
+            tokio::pin!(compute);
+            let mut expires_at = user.expires_at;
+
+            loop {
+                let wait = queue::renewal_delay(expires_at, Utc::now().naive_utc());
+                if wait.is_zero() {
+                    // Queued users can reach this branch before any compute
+                    // runs. Long-running compute keeps the same token alive.
+                    match self.renew_claim(user).await? {
+                        Renewal::Held(expiry) => expires_at = expiry,
+                        Renewal::Inactive => return Ok(ComputeOutcome::Inactive),
+                        Renewal::Lost => return Ok(ComputeOutcome::Lost),
+                    }
+                    continue;
+                }
+                tokio::select! {
+                    result = &mut compute => return Ok(match result? {
+                        Some(entries) => ComputeOutcome::Ready(entries),
+                        None => ComputeOutcome::Inactive,
+                    }),
+                    _ = tokio::time::sleep(wait) => {}
+                }
+            }
+        };
+        // Keep the existing 120-second budget, measured from the start of
+        // computation instead of from the time the whole batch was claimed.
+        tokio::time::timeout(queue::CLAIM_LEASE, work)
+            .await
+            .unwrap_or(Ok(ComputeOutcome::TimedOut))
+    }
+
     async fn refresh_batch(&self) -> Result<(), MemoriaError> {
         let claimed = self.claim_batch().await?;
         let mut queued = claimed.into_iter();
@@ -1099,7 +1144,7 @@ impl MetricsSummaryManager {
                 let Some(user) = queued.next() else { break };
                 let manager = self.clone();
                 join_set.spawn(async move {
-                    let result = manager.compute_user_rollups(&user).await;
+                    let result = manager.compute_with_lease(&user).await;
                     (user, result)
                 });
             }
@@ -1117,18 +1162,23 @@ impl MetricsSummaryManager {
                 }
             };
             let error_kind = match computed {
-                Ok(Some(entries)) => {
+                Ok(ComputeOutcome::Ready(entries)) => {
                     self.stats
                         .publication_attempts_total
                         .fetch_add(1, Ordering::Relaxed);
                     match self.publish_rollups(&user, &entries).await {
-                        Ok(true) => {
+                        Ok(Publication::Committed) => {
                             published = true;
                             continue;
                         }
-                        Ok(false) => {
+                        Ok(Publication::Inactive) => continue,
+                        Ok(Publication::Lost) => {
                             self.stats.lost_claims_total.fetch_add(1, Ordering::Relaxed);
                             continue;
+                        }
+                        Ok(Publication::Expired) => {
+                            self.note_refresh_failure();
+                            "claim_expired"
                         }
                         Err(error) => {
                             first_write_error.get_or_insert(error);
@@ -1136,9 +1186,14 @@ impl MetricsSummaryManager {
                         }
                     }
                 }
-                Ok(None) => {
+                Ok(ComputeOutcome::Inactive) => continue,
+                Ok(ComputeOutcome::Lost) => {
                     self.stats.lost_claims_total.fetch_add(1, Ordering::Relaxed);
                     continue;
+                }
+                Ok(ComputeOutcome::TimedOut) => {
+                    self.note_refresh_failure();
+                    "compute_timeout"
                 }
                 Err(error) => {
                     self.note_refresh_failure();
@@ -1147,10 +1202,7 @@ impl MetricsSummaryManager {
                 }
             };
             match self.record_user_error(&user, error_kind).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    self.stats.lost_claims_total.fetch_add(1, Ordering::Relaxed);
-                }
+                Ok(_) => {}
                 Err(error) => {
                     first_write_error.get_or_insert(error);
                 }
@@ -1328,12 +1380,19 @@ mod tests {
 
     /// Returns the family names that would be triggered by the given dirty mask.
     fn families_for_mask(mask: u64) -> Vec<&'static str> {
-        let m = DirtyMask(mask);
-        FAMILY_REGISTRY
-            .iter()
-            .filter(|f| m.contains(f.trigger) || m.contains(DirtyMask::FULL))
-            .map(|f| f.family)
-            .collect()
+        refresh_families(mask).map(|family| family.family).collect()
+    }
+
+    #[test]
+    fn refresh_scope_includes_only_claimed_families() {
+        let mut memory = families_for_mask(DirtyMask::MEMORY.0);
+        memory.sort_unstable();
+        assert_eq!(memory, vec!["memory_total", "memory_type"]);
+        assert_eq!(
+            families_for_mask(DirtyMask::FEEDBACK.0),
+            vec!["feedback_signal"]
+        );
+        assert!(families_for_mask(0).is_empty());
     }
 
     #[test]
