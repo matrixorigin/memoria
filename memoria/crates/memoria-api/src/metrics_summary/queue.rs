@@ -322,11 +322,12 @@ mod tests {
         );
     }
 
-    async fn database_fixture() -> Option<(
+    async fn database_fixture() -> (
         MetricsSummaryManager,
         memoria_test_utils::MultiDbTestContext,
-    )> {
-        let url = std::env::var("DATABASE_URL").ok()?;
+    ) {
+        let url = std::env::var("DATABASE_URL")
+            .expect("DATABASE_URL required for the MatrixOne regression");
         let context =
             memoria_test_utils::MultiDbTestContext::new(&url, "metrics_queue", 4, None, None).await;
         let mut manager = MetricsSummaryManager::new(
@@ -336,7 +337,7 @@ mod tests {
         );
         manager.refresh_debounce = std::time::Duration::ZERO;
         manager.ensure_schema().await.unwrap();
-        Some((manager, context))
+        (manager, context)
     }
 
     async fn seed_pending(manager: &MetricsSummaryManager, user: &str, status: &str) {
@@ -374,11 +375,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires MatrixOne"]
     async fn database_claims_fence_stale_workers_and_retry_failures() {
-        let Some((manager, _context)) = database_fixture().await else {
-            eprintln!("skipping database regression without DATABASE_URL");
-            return;
-        };
+        let (manager, _context) = database_fixture().await;
         seed_pending(&manager, "active", "active").await;
         seed_pending(&manager, "inactive", "inactive").await;
         let pool = &manager.shared_pool;
@@ -498,14 +497,12 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires MatrixOne"]
     async fn database_dirty_writes_do_not_bypass_claim_or_bootstrap_cadence() {
         use std::sync::Arc;
         use std::time::{Duration, Instant};
 
-        let Some((mut manager, context)) = database_fixture().await else {
-            eprintln!("skipping database regression without DATABASE_URL");
-            return;
-        };
+        let (mut manager, context) = database_fixture().await;
         manager.refresh_interval = Duration::from_millis(100);
         manager.refresh_debounce = Duration::from_secs(30);
         manager.shared_pool = sqlx::mysql::MySqlPoolOptions::new()

@@ -47,6 +47,8 @@ jobs:
           done
       - name: All tests
         run: cd memoria && cargo test -- --test-threads=1
+      - name: Metrics rollup claim and publication regressions
+        run: cd memoria && cargo test -p memoria-api --lib metrics_summary::queue::tests::database_ -- --ignored
       - name: Restore transaction failure regression
         run: cd memoria && cargo test -p memoria-git --lib failed_insert_rolls_back_preceding_delete -- --ignored --nocapture
       - name: Branch capability probe cleanup regression
