@@ -22,6 +22,8 @@ INVALID_BODIES = {
     "204": httpx.Response(204),
     "memories-string": httpx.Response(200, json={"memories": "abc"}),
     "memories-object": httpx.Response(200, json={"memories": {}}),
+    "scalar-entry": httpx.Response(200, json={"memories": ["m1"]}),
+    "mixed-entries": httpx.Response(200, json={"memories": [{"memory_id": "m1"}, None]}),
 }
 
 

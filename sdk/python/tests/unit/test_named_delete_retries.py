@@ -155,3 +155,20 @@ def test_memory_delete_does_not_follow_active_branch_change(invoke, failure):
     assert memories == {"main": False, "experiment": True}
     assert len(requests) == 1
     assert delays == []
+
+
+def test_plain_text_delete_confirmation_with_json_in_parameter(invoke):
+    call, delays = invoke
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": 'text/plain; profile="json-export"'},
+            content=b"deleted",
+        )
+
+    assert call(handler, "memories", unsafe=True) is None
+    assert len(requests) == 1
+    assert delays == []

@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pytest_httpx import HTTPXMock
 
-from memoria import MemoriaClient
+from memoria import MemoriaClient, MemoriaResponseError
 from memoria.models import GovernanceResult
 from tests.conftest import BASE_URL, API_KEY
 
@@ -90,3 +90,16 @@ def test_reflect_candidates_mode_never_skipped(
     result = client.governance.reflect(mode="candidates")
     assert result.skipped is False
     assert len(result.candidates) == 2
+
+
+@pytest.mark.parametrize("warnings", ["delayed", {"reason": "busy"}, None, ["valid", 1]])
+def test_consolidate_rejects_invalid_warnings(httpx_mock, client, warnings):
+    httpx_mock.add_response(json={"warnings": warnings})
+    with pytest.raises(MemoriaResponseError, match="warnings"):
+        client.governance.consolidate()
+
+
+def test_consolidate_preserves_warning_messages(httpx_mock, client):
+    warnings = ["plugin skipped", "budget exhausted"]
+    httpx_mock.add_response(json={"warnings": warnings})
+    assert client.governance.consolidate().warnings == warnings
