@@ -41,7 +41,7 @@ use crate::state::CachedMetrics;
 use chrono::{NaiveDateTime, Utc};
 use memoria_core::{MemoriaError, MemoryType, FEEDBACK_SIGNALS};
 use memoria_service::MemoryService;
-use memoria_storage::{router::ActiveUserStoreError, SqlMemoryStore};
+use memoria_storage::{router::ActiveUserStoreError, PoolHealthLevel, SqlMemoryStore};
 use queue::{FailureRecord, Publication, Renewal};
 use sqlx::{MySqlPool, Row};
 use std::{
@@ -872,7 +872,7 @@ impl MetricsSummaryManager {
         let bootstrap_interval = BOOTSTRAP_INTERVAL.max(self.refresh_interval * 4);
         let mut bootstrap_due = Instant::now();
         let mut delay = Duration::ZERO;
-        let mut shared_failures = 0;
+        let mut batch_failures = 0;
         loop {
             tokio::select! {
                 biased;
@@ -882,12 +882,16 @@ impl MetricsSummaryManager {
             // The timer sets a minimum gap between passes even when foreground
             // writes continuously make users dirty.
             let pool = &self.shared_pool;
-            if pool.num_idle() == 0 && pool.size() >= pool.options().get_max_connections() {
+            self.stats.pool_backoff_active.store(0, Ordering::Relaxed);
+            let (batch_size, _) = self.refresh_limits();
+            if pool.is_closed()
+                || PoolHealthLevel::for_pool(pool) == PoolHealthLevel::Saturated
+                || batch_size == 0
+            {
                 self.stats.pool_backoff_active.store(1, Ordering::Relaxed);
                 delay = self.refresh_interval;
                 continue;
             }
-            self.stats.pool_backoff_active.store(0, Ordering::Relaxed);
             if Instant::now() >= bootstrap_due {
                 self.stats
                     .bootstrap_passes_total
@@ -913,13 +917,13 @@ impl MetricsSummaryManager {
                 self.stats.pool_backoff_active.store(1, Ordering::Relaxed);
                 self.note_refresh_failure();
                 warn!(%error, "metrics rollup refresh failed");
-                shared_failures = (shared_failures + 1).min(5);
-                delay = (self.refresh_interval * (1 << shared_failures))
+                batch_failures = (batch_failures + 1).min(5);
+                delay = (self.refresh_interval * (1 << batch_failures))
                     .min(Duration::from_secs(60))
                     .max(self.refresh_interval)
                     + Duration::from_millis(u64::from(uuid::Uuid::new_v4().as_bytes()[0]));
             } else {
-                shared_failures = 0;
+                batch_failures = 0;
                 delay = self.refresh_interval;
             }
         }
@@ -934,53 +938,37 @@ impl MetricsSummaryManager {
 
     // ── Pool-aware backoff ───────────────────────────────────────────────
 
-    /// Compute effective refresh concurrency based on the main (user) pool
-    /// health.  When the pool enters high-utilization or saturated territory,
-    /// concurrency is halved or reduced to 1 to avoid starving request
-    /// traffic.
-    ///
-    /// The scheduler separately uses shared-pool availability for claims.
-    fn effective_concurrency(&self) -> usize {
-        use memoria_storage::PoolHealthLevel;
-        let level = self
+    // Claiming needs spare user-pool capacity. An already-claimed batch can
+    // still drain one result at a time and react to a typed acquisition error.
+    fn refresh_limits(&self) -> (usize, usize) {
+        let (batch, concurrency) = match self
             .service
-            .sql_store
+            .db_router
             .as_ref()
-            .map(|s| s.pool_health_snapshot().level)
-            .unwrap_or(PoolHealthLevel::Healthy);
-        let eff = match level {
-            PoolHealthLevel::Healthy => self.max_concurrency,
-            PoolHealthLevel::HighUtilization => (self.max_concurrency / 2).max(1),
-            PoolHealthLevel::Saturated | PoolHealthLevel::Empty => 1,
-        };
-        let backoff = eff < self.max_concurrency;
-        self.stats
-            .effective_concurrency
-            .store(eff as u64, Ordering::Relaxed);
-        if backoff {
-            self.stats.pool_backoff_active.store(1, Ordering::Relaxed);
-        }
-        eff
-    }
-
-    /// Compute effective claim batch size based on pool health.
-    fn effective_batch_size(&self) -> usize {
-        use memoria_storage::PoolHealthLevel;
-        let level = self
-            .service
-            .sql_store
-            .as_ref()
-            .map(|s| s.pool_health_snapshot().level)
-            .unwrap_or(PoolHealthLevel::Healthy);
-        let eff = match level {
-            PoolHealthLevel::Healthy => self.batch_size,
-            PoolHealthLevel::HighUtilization => (self.batch_size / 2).max(1),
-            PoolHealthLevel::Saturated | PoolHealthLevel::Empty => (self.batch_size / 4).max(1),
+            .map(|r| r.global_user_pool())
+        {
+            Some(pool) if pool.is_closed() => (0, 1),
+            Some(pool) => match PoolHealthLevel::for_pool(pool) {
+                PoolHealthLevel::Healthy => (self.batch_size, self.max_concurrency),
+                PoolHealthLevel::HighUtilization => (
+                    (self.batch_size / 2).max(1),
+                    (self.max_concurrency / 2).max(1),
+                ),
+                PoolHealthLevel::Saturated => (0, 1),
+                PoolHealthLevel::Empty => ((self.batch_size / 4).max(1), 1),
+            },
+            None => (self.batch_size, self.max_concurrency),
         };
         self.stats
             .effective_batch_size
-            .store(eff as u64, Ordering::Relaxed);
-        eff
+            .store(batch as u64, Ordering::Relaxed);
+        self.stats
+            .effective_concurrency
+            .store(concurrency as u64, Ordering::Relaxed);
+        if batch < self.batch_size || concurrency < self.max_concurrency {
+            self.stats.pool_backoff_active.store(1, Ordering::Relaxed);
+        }
+        (batch, concurrency)
     }
 
     async fn upsert_user_state_locked(
@@ -1106,6 +1094,14 @@ impl MetricsSummaryManager {
         for fam in families_needed {
             match compute_family_for_user(fam.family, &user.user_id, &store).await {
                 Ok(mut fam_entries) => entries.append(&mut fam_entries),
+                Err(
+                    error @ (sqlx::Error::PoolTimedOut
+                    | sqlx::Error::PoolClosed
+                    | sqlx::Error::Io(_)
+                    | sqlx::Error::Tls(_)
+                    | sqlx::Error::Protocol(_)
+                    | sqlx::Error::WorkerCrashed),
+                ) => return Err(ComputeError::Shared(error)),
                 Err(e) => {
                     warn!(
                         user_id = user.user_id,
@@ -1113,7 +1109,7 @@ impl MetricsSummaryManager {
                         error = %e,
                         "failed to compute family for user"
                     );
-                    return Err(ComputeError::User(e));
+                    return Err(ComputeError::User(db_err(e)));
                 }
             }
         }
@@ -1144,7 +1140,7 @@ impl MetricsSummaryManager {
         let mut join_set = tokio::task::JoinSet::new();
         let mut published = false;
         let result = loop {
-            let concurrency = self.effective_concurrency();
+            let (_, concurrency) = self.refresh_limits();
             while join_set.len() < concurrency {
                 let Some(user) = queued.next() else { break };
                 let manager = self.clone();
@@ -1303,7 +1299,7 @@ async fn compute_family_for_user(
     family: &'static str,
     user_id: &str,
     store: &SqlMemoryStore,
-) -> Result<Vec<RollupEntry>, MemoriaError> {
+) -> Result<Vec<RollupEntry>, sqlx::Error> {
     match family {
         "memory_total" => {
             let total = sqlx::query_scalar::<_, i64>(&format!(
@@ -1311,8 +1307,7 @@ async fn compute_family_for_user(
                 store.t("mem_memories")
             ))
             .fetch_one(store.pool())
-            .await
-            .map_err(db_err)?;
+            .await?;
             Ok(vec![RollupEntry {
                 family,
                 bucket: TOTAL_BUCKET.to_string(),
@@ -1325,13 +1320,12 @@ async fn compute_family_for_user(
                 store.t("mem_memories")
             ))
             .fetch_all(store.pool())
-            .await
-            .map_err(db_err)?;
+            .await?;
             rows.iter()
                 .map(|row| {
                     Ok(RollupEntry {
                         family,
-                        bucket: row.try_get::<String, _>("memory_type").map_err(db_err)?,
+                        bucket: row.try_get::<String, _>("memory_type")?,
                         value: optional_i64(row, "cnt"),
                     })
                 })
@@ -1343,13 +1337,12 @@ async fn compute_family_for_user(
                 store.t("mem_retrieval_feedback")
             ))
             .fetch_all(store.pool())
-            .await
-            .map_err(db_err)?;
+            .await?;
             rows.iter()
                 .map(|row| {
                     Ok(RollupEntry {
                         family,
-                        bucket: row.try_get::<String, _>("signal").map_err(db_err)?,
+                        bucket: row.try_get::<String, _>("signal")?,
                         value: optional_i64(row, "cnt"),
                     })
                 })
@@ -1361,8 +1354,7 @@ async fn compute_family_for_user(
                 store.t("memory_graph_nodes")
             ))
             .fetch_one(store.pool())
-            .await
-            .map_err(db_err)?;
+            .await?;
             Ok(vec![RollupEntry {
                 family,
                 bucket: TOTAL_BUCKET.to_string(),
@@ -1375,8 +1367,7 @@ async fn compute_family_for_user(
                 store.t("memory_graph_edges")
             ))
             .fetch_one(store.pool())
-            .await
-            .map_err(db_err)?;
+            .await?;
             Ok(vec![RollupEntry {
                 family,
                 bucket: TOTAL_BUCKET.to_string(),
@@ -1390,8 +1381,7 @@ async fn compute_family_for_user(
             ))
             .bind(user_id)
             .fetch_one(store.pool())
-            .await
-            .map_err(db_err)?;
+            .await?;
             Ok(vec![RollupEntry {
                 family,
                 bucket: TOTAL_BUCKET.to_string(),
@@ -1405,8 +1395,7 @@ async fn compute_family_for_user(
             ))
             .bind(user_id)
             .fetch_one(store.pool())
-            .await
-            .map_err(db_err)?;
+            .await?;
             Ok(vec![RollupEntry {
                 family,
                 bucket: TOTAL_BUCKET.to_string(),

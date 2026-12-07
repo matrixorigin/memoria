@@ -59,7 +59,10 @@ impl StateRow {
 
 impl MetricsSummaryManager {
     pub(super) async fn claim_batch(&self) -> Result<Vec<ClaimedUser>, sqlx::Error> {
-        let limit = self.effective_batch_size();
+        let (limit, _) = self.refresh_limits();
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let now = Utc::now().naive_utc();
         let candidates = sqlx::query_scalar::<_, String>(
             r#"SELECT s.user_id FROM mem_metrics_user_state s
@@ -747,6 +750,82 @@ mod tests {
                 sqlx::Error::PoolClosed
             ))
         ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires MatrixOne"]
+    async fn database_global_user_pool_pressure_preserves_claims_and_recovers() {
+        let (mut manager, ctx) = database_fixture().await;
+        // The database fixture creates distinct shared and global user pools.
+        // Exercise a real family query on warm stores, independent of schema setup.
+        let router = ctx.router();
+        let users = ["pressure-a", "pressure-b", "pressure-c", "pressure-d"];
+        for id in users {
+            router.user_store(id).await.unwrap();
+            manager
+                .mark_user_dirty(id, DirtyMask::MEMORY)
+                .await
+                .unwrap();
+        }
+        manager.batch_size = users.len();
+        manager.max_concurrency = 2;
+        manager.compute_timeout = Duration::from_secs(60);
+        // Leave one eligible user unclaimed to verify admission while the
+        // other users exercise saturation after their leases were granted.
+        let claims = manager
+            .claim_users(users[1..].iter().map(|id| id.to_string()).collect())
+            .await
+            .unwrap();
+        let claimed_count = claims.len();
+        assert_eq!(claimed_count, users.len() - 1);
+
+        let pool = router.global_user_pool();
+        let mut held = Vec::new();
+        for _ in 0..pool.options().get_max_connections() {
+            held.push(pool.acquire().await.unwrap());
+        }
+        assert_eq!(manager.refresh_limits(), (0, 1));
+        assert!(manager.claim_batch().await.unwrap().is_empty());
+        let error = manager.refresh_claimed(claims).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains(&sqlx::Error::PoolTimedOut.to_string()));
+        let untouched = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM mem_metrics_user_state WHERE has_pending = 1
+             AND claim_token IS NOT NULL AND last_error_kind IS NULL",
+        )
+        .fetch_one(&manager.shared_pool)
+        .await
+        .unwrap();
+        assert_eq!(untouched, claimed_count as i64);
+        assert_eq!(manager.refresh_stats().publication_attempts_total, 0);
+        for mut connection in held {
+            connection.return_to_pool().await;
+        }
+        for id in users {
+            expire_claim(&manager, id).await;
+        }
+        let reclaimed = manager.claim_batch().await.unwrap();
+        assert_eq!(reclaimed.len(), users.len());
+        manager.refresh_claimed(reclaimed).await.unwrap();
+        assert_eq!(
+            manager.refresh_stats().publication_attempts_total,
+            users.len() as u64
+        );
+        assert!(manager.claim_batch().await.unwrap().is_empty());
+
+        manager
+            .mark_user_dirty(users[0], DirtyMask::MEMORY)
+            .await
+            .unwrap();
+        let claims = manager.claim_batch().await.unwrap();
+        assert_eq!(claims.len(), 1);
+        pool.close().await;
+        let error = manager.refresh_claimed(claims).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains(&sqlx::Error::PoolClosed.to_string()));
+        assert_eq!(manager.refresh_limits(), (0, 1));
     }
 
     #[tokio::test]

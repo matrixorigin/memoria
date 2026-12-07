@@ -635,6 +635,15 @@ pub enum PoolHealthLevel {
 }
 
 impl PoolHealthLevel {
+    /// Inspect the current pool counters without waiting for the periodic monitor.
+    pub fn for_pool(pool: &MySqlPool) -> Self {
+        classify_pool_health(
+            pool.size(),
+            pool.num_idle() as u32,
+            Some(pool.options().get_max_connections()),
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Healthy => "healthy",
