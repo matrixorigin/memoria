@@ -435,6 +435,9 @@ async fn test_existing_unicode_physical_branch_migrates_and_remains_usable() {
 
 #[tokio::test]
 async fn test_historical_branch_rejects_all_missing_live_columns_before_registration() {
+    // Dropping a fixture starts asynchronous DROP DATABASEs. Keep it alive
+    // across cases so cleanup cannot contend with the next column's ALTER.
+    let (svc, git, _, ctx) = setup().await;
     for column in [
         "source_event_ids",
         "observed_at",
@@ -444,7 +447,7 @@ async fn test_historical_branch_rejects_all_missing_live_columns_before_registra
         "extra_metadata",
         "trust_tier",
     ] {
-        let (svc, git, uid, ctx) = setup().await;
+        let uid = uid();
         let store = ctx.user_store(&uid).await;
         let pool = ctx.user_db_pool(&uid).await;
         // Rename rather than remove data; schema is deliberately broken only

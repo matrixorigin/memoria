@@ -22,6 +22,16 @@ fn db_err(e: sqlx::Error) -> MemoriaError {
     MemoriaError::Database(e.to_string())
 }
 
+/// Whether opening an active user store failed in the shared registry or
+/// during work specific to that user.
+#[derive(Debug, thiserror::Error)]
+pub enum ActiveUserStoreError {
+    #[error("active user registry lookup failed: {0}")]
+    Registry(sqlx::Error),
+    #[error(transparent)]
+    Store(#[from] MemoriaError),
+}
+
 fn is_duplicate_key_error(e: &sqlx::Error) -> bool {
     use sqlx::mysql::MySqlDatabaseError;
 
@@ -377,9 +387,35 @@ impl DbRouter {
     }
 
     pub async fn user_store(&self, user_id: &str) -> Result<Arc<SqlMemoryStore>, MemoriaError> {
+        self.user_store_inner(user_id, true)
+            .await
+            .map_err(|error| match error {
+                ActiveUserStoreError::Registry(error) => db_err(error),
+                ActiveUserStoreError::Store(error) => error,
+            })?
+            .ok_or_else(|| {
+                MemoriaError::Internal("user store initialization returned no store".into())
+            })
+    }
+
+    /// Open an active registration without provisioning or reactivating a user.
+    pub async fn active_user_store(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<Arc<SqlMemoryStore>>, ActiveUserStoreError> {
+        self.user_store_inner(user_id, false).await
+    }
+
+    async fn user_store_inner(
+        &self,
+        user_id: &str,
+        provision: bool,
+    ) -> Result<Option<Arc<SqlMemoryStore>>, ActiveUserStoreError> {
         let cache_key = ScopeKey::User(user_id.to_owned());
-        if let Some(cached) = self.user_store_cache.get(&cache_key) {
-            return Ok(cached);
+        if provision {
+            if let Some(cached) = self.user_store_cache.get(&cache_key) {
+                return Ok(Some(cached));
+            }
         }
 
         self.cache_operation(
@@ -387,8 +423,10 @@ impl DbRouter {
             self.init_timeout,
             "user initialization",
             async {
-                if let Some(cached) = self.user_store_cache.get(&cache_key) {
-                    return Ok(cached);
+                if provision {
+                    if let Some(cached) = self.user_store_cache.get(&cache_key) {
+                        return Ok(Some(cached));
+                    }
                 }
                 // Avoid moka single-flight here: its init future makes upstream callers
                 // fail Send bounds under axum handlers and tokio::spawn.
@@ -408,14 +446,21 @@ impl DbRouter {
                 .bind(&user_id_owned)
                 .fetch_optional(&shared_pool)
                 .await
-                .map_err(db_err)?;
+                .map_err(ActiveUserStoreError::Registry)?;
                 let (db_name, needs_init) = match existing {
-                    Some(row) => (row.try_get("db_name").map_err(db_err)?, false),
+                    Some(row) => (row.try_get("db_name").map_err(ActiveUserStoreError::Registry)?, false),
+                    None if !provision => return Ok(None),
                     None => (
                         provision_user_db_with_pool(&shared_pool, &user_id_owned).await?,
                         true,
                     ),
                 };
+                if let Some(cached) = self.user_store_cache.get(&cache_key) {
+                    if cached.db_name() == Some(db_name.as_str()) {
+                        return Ok(Some(cached));
+                    }
+                    user_schema_cache.invalidate(&cache_key);
+                }
                 if user_schema_cache.get(&cache_key).is_none() {
                     let _permit = user_init_semaphore.acquire_owned().await.map_err(|_| {
                         MemoriaError::Internal("user schema init semaphore closed".into())
@@ -452,7 +497,7 @@ impl DbRouter {
                                 );
                             }
                         }
-                        return Err(err);
+                        return Err(err.into());
                     }
                     user_schema_cache.insert(cache_key.clone(), true);
                 }
@@ -466,7 +511,7 @@ impl DbRouter {
                 )?);
                 self.user_store_cache
                     .insert(cache_key.clone(), store.clone());
-                Ok(store)
+                Ok(Some(store))
             },
         )
         .await
@@ -532,23 +577,23 @@ impl DbRouter {
         self.user_store_cache.invalidate(key);
     }
 
-    async fn cache_operation<T>(
+    async fn cache_operation<T, E: From<MemoriaError>>(
         &self,
         key: ScopeKey,
         deadline: Duration,
         operation: &'static str,
-        work: impl Future<Output = Result<T, MemoriaError>>,
-    ) -> Result<T, MemoriaError> {
+        work: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
         // Do not spawn the work: a timeout must drop its future and release the
         // gate, rather than let a detached initializer publish stale caches.
         self.cache_gates
             .run(key, deadline, work)
             .await
             .map_err(|_| {
-                MemoriaError::Database(format!(
+                E::from(MemoriaError::Database(format!(
                     "routed {operation} timed out after {}ms",
                     deadline.as_millis()
-                ))
+                )))
             })?
     }
 
@@ -1144,7 +1189,7 @@ mod tests {
                 super::ScopeKey::User("synthetic-user".into()),
                 Duration::from_secs(1),
                 "retry",
-                async { Ok(()) },
+                async { Ok::<(), memoria_core::MemoriaError>(()) },
             )
             .await
             .expect("later retry can enter");
