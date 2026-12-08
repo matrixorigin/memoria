@@ -112,6 +112,21 @@ fn sanitize_name(name: &str) -> String {
     clean
 }
 
+fn validate_snapshot_display_name(name: &str) -> Result<&str, MemoriaError> {
+    if name.is_empty()
+        || name.len() > 40
+        || name.starts_with(SNAP_PREFIX)
+        || name.starts_with(MILESTONE_PREFIX)
+        || sanitize_name(name) != name
+    {
+        return Err(MemoriaError::Validation(
+            "Snapshot name must start with a letter, contain only letters, numbers, or underscores, be at most 40 UTF-8 bytes, and not use a reserved prefix"
+                .into(),
+        ));
+    }
+    Ok(name)
+}
+
 fn sanitize_branch_table_suffix(name: &str) -> String {
     // Keep the previous spelling for ASCII names; only physical branch suffixes
     // change for Unicode names. The random prefix disambiguates equal suffixes.
@@ -835,6 +850,8 @@ pub async fn call(
     };
     match tool {
         GitToolCallName::MemorySnapshot => {
+            let snap_name =
+                validate_snapshot_display_name(args["name"].as_str().unwrap_or_default())?;
             let user_snapshots = visible_snapshots_for_user(svc, user_id)
                 .await?
                 .into_iter()
@@ -845,7 +862,6 @@ pub async fn call(
                     "Snapshot limit reached ({MAX_USER_SNAPSHOTS}) for user {user_id}. Delete old snapshots first."
                 )));
             }
-            let snap_name = args["name"].as_str().unwrap_or("");
             let sql = snapshot_store(svc, user_id).await?;
             let internal = snap_internal(
                 sql.database_name().ok_or_else(|| {
@@ -2672,6 +2688,57 @@ mod tests {
                     if message.contains("100 characters")),
                 "{error:?}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_creation_rejects_names_that_would_be_changed_before_storage() {
+        use std::sync::Arc;
+
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .connect_lazy("mysql://test:test@127.0.0.1:1/test")
+            .unwrap();
+        let store = Arc::new(memoria_storage::SqlMemoryStore::new(
+            pool.clone(),
+            3,
+            "test".into(),
+        ));
+        let service = Arc::new(memoria_service::MemoryService::new(store, None, None));
+        let git = Arc::new(memoria_git::GitForDataService::new(pool, "test"));
+
+        for name in [
+            "x".repeat(41),
+            "界".repeat(14),
+            "contains-hyphen".to_string(),
+            "1starts_with_digit".to_string(),
+            "mem_snap_reserved".to_string(),
+            "mem_milestone_reserved".to_string(),
+        ] {
+            let error = super::call(
+                "memory_snapshot",
+                serde_json::json!({ "name": name }),
+                &git,
+                &service,
+                "test",
+            )
+            .await
+            .expect_err("invalid snapshot name must be rejected before storage");
+            assert!(
+                matches!(&error, memoria_core::MemoriaError::Validation(message)
+                    if message.contains("Snapshot name")),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_name_validation_keeps_valid_ascii_and_unicode_boundaries() {
+        for name in ["x".repeat(40), "界".repeat(13), "release_2026".to_string()] {
+            assert_eq!(
+                super::validate_snapshot_display_name(&name).unwrap(),
+                name.as_str()
+            );
+            assert!(super::snap_internal("test", &name).len() <= super::MAX_IDENTIFIER_LEN);
         }
     }
 
