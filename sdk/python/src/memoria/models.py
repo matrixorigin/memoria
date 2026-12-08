@@ -322,6 +322,15 @@ class GovernanceResult:
     # governance.reflect mode="candidates" or no LLM
     candidates: list[Any] = field(default_factory=list)
 
+    @staticmethod
+    def _count(data: dict[str, Any], field_name: str) -> int:
+        value = data.get(field_name, 0)
+        if type(value) is not int or value < 0:
+            raise MemoriaResponseError(
+                f"Invalid governance response: {field_name} must be a non-negative integer"
+            )
+        return value
+
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> GovernanceResult:
         d = _require_object(d, "governance")
@@ -338,22 +347,27 @@ class GovernanceResult:
             raise MemoriaResponseError(
                 "Invalid governance response: warnings must be an array of strings"
             )
+        candidates = d.get("candidates", [])
+        if not isinstance(candidates, list):
+            raise MemoriaResponseError(
+                "Invalid governance response: candidates must be an array"
+            )
         return cls(
             skipped=skipped,
             cooldown_remaining_s=remaining,
-            quarantined=int(d.get("quarantined", 0)),
-            cleaned_stale=int(d.get("cleaned_stale", 0)),
-            orphan_graph_cleaned=int(d.get("orphan_graph_cleaned", 0)),
+            quarantined=cls._count(d, "quarantined"),
+            cleaned_stale=cls._count(d, "cleaned_stale"),
+            orphan_graph_cleaned=cls._count(d, "orphan_graph_cleaned"),
             status=d.get("status"),
-            conflicts_detected=int(d.get("conflicts_detected", 0)),
-            orphaned_scenes=int(d.get("orphaned_scenes", 0)),
-            promoted=int(d.get("promoted", 0)),
-            demoted=int(d.get("demoted", 0)),
+            conflicts_detected=cls._count(d, "conflicts_detected"),
+            orphaned_scenes=cls._count(d, "orphaned_scenes"),
+            promoted=cls._count(d, "promoted"),
+            demoted=cls._count(d, "demoted"),
             warnings=list(warnings),
-            decision_count=int(d.get("decision_count", 0)),
-            scenes_created=int(d.get("scenes_created", 0)),
-            candidates_found=int(d.get("candidates_found", 0)),
-            candidates=list(d.get("candidates", [])),
+            decision_count=cls._count(d, "decision_count"),
+            scenes_created=cls._count(d, "scenes_created"),
+            candidates_found=cls._count(d, "candidates_found"),
+            candidates=list(candidates),
         )
 
 
