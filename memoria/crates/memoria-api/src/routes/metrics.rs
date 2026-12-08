@@ -410,6 +410,13 @@ fn render_summary_health_metrics(
         metrics.missing_users_total
     ));
 
+    out.push_str("# HELP memoria_metrics_summary_oversized_users_total Active users whose metrics state exceeds the physical row limit.\n");
+    out.push_str("# TYPE memoria_metrics_summary_oversized_users_total gauge\n");
+    out.push_str(&format!(
+        "memoria_metrics_summary_oversized_users_total {}\n",
+        metrics.oversized_users_total
+    ));
+
     out.push_str("# HELP memoria_metrics_summary_oldest_ready_refresh_age_seconds Age of the stalest ready summary row.\n");
     out.push_str("# TYPE memoria_metrics_summary_oldest_ready_refresh_age_seconds gauge\n");
     out.push_str(&format!(
