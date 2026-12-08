@@ -7,7 +7,7 @@ from pytest_httpx import HTTPXMock
 
 from memoria import MemoriaClient, MemoriaResponseError
 from memoria.models import GovernanceResult
-from tests.conftest import BASE_URL, API_KEY
+from tests.conftest import API_KEY, BASE_URL
 
 
 @pytest.fixture
@@ -103,3 +103,31 @@ def test_consolidate_preserves_warning_messages(httpx_mock, client):
     warnings = ["plugin skipped", "budget exhausted"]
     httpx_mock.add_response(json={"warnings": warnings})
     assert client.governance.consolidate().warnings == warnings
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("quarantined", True),
+        ("cleaned_stale", "2"),
+        ("orphan_graph_cleaned", 1.5),
+        ("conflicts_detected", -1),
+        ("orphaned_scenes", None),
+        ("promoted", []),
+        ("demoted", {}),
+        ("decision_count", False),
+        ("scenes_created", "3"),
+        ("candidates_found", -2),
+    ],
+)
+def test_governance_rejects_invalid_counts(httpx_mock, client, field, value):
+    httpx_mock.add_response(json={field: value})
+    with pytest.raises(MemoriaResponseError, match=field):
+        client.governance.run()
+
+
+@pytest.mark.parametrize("candidates", ["candidate", {"id": "c1"}, None, 1])
+def test_reflect_rejects_non_array_candidates(httpx_mock, client, candidates):
+    httpx_mock.add_response(json={"candidates": candidates})
+    with pytest.raises(MemoriaResponseError, match="candidates"):
+        client.governance.reflect(mode="candidates")
