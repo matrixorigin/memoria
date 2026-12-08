@@ -26,6 +26,7 @@ export function resolveExecutable(
     platform = process.platform,
     existsSync = fs.existsSync,
     accessSync = fs.accessSync,
+    statSync = fs.statSync,
   } = {},
 ) {
   if (!command) {
@@ -38,6 +39,9 @@ export function resolveExecutable(
       return false;
     }
     try {
+      if (!statSync(candidate).isFile()) {
+        return false;
+      }
       accessSync(candidate, fs.constants.X_OK);
       return true;
     } catch {

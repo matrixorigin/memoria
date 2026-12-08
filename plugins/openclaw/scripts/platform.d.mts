@@ -10,5 +10,6 @@ export function resolveExecutable(
     platform?: string;
     existsSync?: (path: string) => boolean;
     accessSync?: (path: string, mode?: number) => void;
+    statSync?: (path: string) => { isFile: () => boolean };
   },
 ): string | null;

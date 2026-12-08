@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { resolveExecutable, resolveOpenClawHome } from "../../scripts/platform.mjs";
@@ -36,8 +39,41 @@ describe("OpenClaw platform paths", () => {
         env: { PATH: "C:\\Other;C:\\OpenClaw\\bin", PATHEXT: ".EXE;.CMD" },
         existsSync: (candidate: string) => candidate === expected,
         accessSync: () => {},
+        statSync: () => ({ isFile: () => true }),
       }),
     ).toBe(expected);
+  });
+
+  it("ignores searchable directories and finds a later executable file", () => {
+    const root = mkdtempSync(join(tmpdir(), "memoria-path-"));
+    const blockedBin = join(root, "blocked-bin");
+    const validBin = join(root, "valid-bin");
+    const directoryCandidate = join(blockedBin, "memoria");
+    const fileCandidate = join(validBin, "memoria");
+
+    try {
+      mkdirSync(directoryCandidate, { recursive: true });
+      mkdirSync(validBin);
+      writeFileSync(fileCandidate, "", { mode: 0o755 });
+
+      expect(
+        resolveExecutable("memoria", {
+          platform: "linux",
+          env: { PATH: `${blockedBin}:${validBin}` },
+        }),
+      ).toBe(fileCandidate);
+      expect(
+        resolveExecutable("memoria", {
+          platform: "linux",
+          env: { PATH: blockedBin },
+        }),
+      ).toBeNull();
+      expect(
+        resolveExecutable(directoryCandidate, { platform: "linux", env: {} }),
+      ).toBeNull();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("rejects missing commands and preserves explicit paths", () => {
@@ -55,6 +91,7 @@ describe("OpenClaw platform paths", () => {
         env: {},
         existsSync: (candidate: string) => candidate === "/opt/memoria",
         accessSync: () => {},
+        statSync: () => ({ isFile: () => true }),
       }),
     ).toBe("/opt/memoria");
   });
