@@ -258,8 +258,9 @@ SKIP_DOWNLOAD=false
 if [ -n "$INIT_TOOL" ] && [ -n "$INIT_API_URL" ] && [ -n "$INIT_TOKEN" ]; then
   FORCE=true
 fi
-if [ -f "$existing_binary" ] && [ -x "$existing_binary" ]; then
-  INSTALLED_VERSION="$("$existing_binary" --version 2>/dev/null | sed -n 's/^memoria //p')"
+if [ -f "$existing_binary" ] && [ -x "$existing_binary" ] &&
+   version_output=$("$existing_binary" --version 2>/dev/null); then
+  INSTALLED_VERSION="$(printf '%s\n' "$version_output" | sed -n 's/^memoria //p')"
   if [ -n "$INSTALLED_VERSION" ]; then
     TARGET_VERSION="${TAG#v}"
     if [ "$INSTALLED_VERSION" = "$TARGET_VERSION" ]; then

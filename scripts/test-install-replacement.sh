@@ -45,3 +45,8 @@ install_release
 [ "$("$dest/memoria" --version)" = "memoria 2.0.0" ]
 [ "$(ls -A "$dest")" = memoria ]
 [ "$(find "$dest/memoria" -perm 700 -print)" = "$dest/memoria" ]
+
+# A failing executable can still print the requested version before exiting.
+printf '%s\n' '#!/bin/sh' 'echo "memoria 2.0.0"' 'exit 1' > "$dest/memoria"
+install_release
+"$dest/memoria" --version >/dev/null
