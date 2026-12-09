@@ -200,11 +200,16 @@ class Snapshot:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Snapshot:
         d = _require_object(d, "snapshot")
+        count = d.get("memory_count")
+        if count is not None and (
+            isinstance(count, bool) or not isinstance(count, int) or not 0 <= count < 2**63
+        ):
+            raise MemoriaResponseError("snapshot memory_count must be a non-negative i64 or null")
         return cls(
             name=d["name"],
             created_at=_parse_dt(d.get("created_at")),
             description=d.get("description"),
-            memory_count=d.get("memory_count"),
+            memory_count=count,
         )
 
 
