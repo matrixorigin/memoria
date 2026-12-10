@@ -62,3 +62,16 @@ async def test_async_branch_list_rejects_missing_branches(async_client, httpx_mo
 def test_branch_list_accepts_legacy_array(sync_client, httpx_mock):
     httpx_mock.add_response(json=[{"name": "main"}, {"name": "work"}])
     assert [branch.name for branch in sync_client.branches.list()] == ["main", "work"]
+
+
+@pytest.mark.parametrize("entry", [{}, {"name": None}, {"name": False}, {"name": 42}])
+def test_branch_list_rejects_invalid_name(sync_client, httpx_mock, entry):
+    httpx_mock.add_response(json={"branches": [{"name": "main"}, entry]})
+    with pytest.raises(MemoriaResponseError, match="name"):
+        sync_client.branches.list()
+
+
+async def test_async_branch_list_rejects_invalid_name(async_client, httpx_mock):
+    httpx_mock.add_response(json=[{"name": []}])
+    with pytest.raises(MemoriaResponseError, match="name"):
+        await async_client.branches.list()

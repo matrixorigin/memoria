@@ -219,11 +219,14 @@ class Branch:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Branch:
         d = _require_object(d, "branch")
+        name = d.get("name")
+        if not isinstance(name, str):
+            raise MemoriaResponseError("Invalid branch response: name must be a string")
         active = d.get("active", False)
         if not isinstance(active, bool):
             raise MemoriaResponseError("Invalid branch response: active must be a boolean")
         return cls(
-            name=d["name"],
+            name=name,
             active=active,
             created_at=_parse_dt(d.get("created_at")),
         )
