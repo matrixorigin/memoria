@@ -7,6 +7,7 @@ so the SDK remains forward-compatible with future API additions.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -94,6 +95,17 @@ class Memory:
             raise MemoriaResponseError(error) from exc
         if not 0 <= confidence <= 1:
             raise MemoriaResponseError(error)
+        score = d.get("retrieval_score")
+        if score is not None:
+            score_error = "Invalid memory response: retrieval_score must be a finite number or null"
+            if isinstance(score, bool) or not isinstance(score, (int, float)):
+                raise MemoriaResponseError(score_error)
+            try:
+                score = float(score)
+            except OverflowError as exc:
+                raise MemoriaResponseError(score_error) from exc
+            if not math.isfinite(score):
+                raise MemoriaResponseError(score_error)
         return cls(
             memory_id=memory_id,
             content=content,
@@ -107,7 +119,7 @@ class Memory:
             session_id=d.get("session_id"),
             observed_at=_parse_dt(d.get("observed_at")),
             created_at=_parse_dt(d.get("created_at")),
-            retrieval_score=d.get("retrieval_score"),
+            retrieval_score=score,
             extra_metadata=d.get("extra_metadata"),
         )
 
