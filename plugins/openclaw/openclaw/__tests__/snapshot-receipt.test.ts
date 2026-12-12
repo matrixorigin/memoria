@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { MemoriaClient } from "../client.js";
 import { MemoriaHttpTransport } from "../http-client.js";
 import { buildApiConfig, mockFetch } from "./helpers.js";
 
@@ -17,6 +18,22 @@ describe("snapshot creation receipts", () => {
       expect(mock.calls).toHaveLength(1);
     },
   );
+
+  it.each([
+    [{}, ""],
+    [{ created_at: "2026-11-11T00:00:00Z" }, "2026-11-11T00:00:00Z"],
+  ] as const)("returns the server's name from the public client with %j", async (fields, timestamp) => {
+    const mock = mockFetch();
+    mock.respondWith(201, { name: "actual", ...fields });
+    const client = new MemoriaClient(buildApiConfig());
+    try {
+      expect(await client.createSnapshot({ userId: "u", name: "requested" }))
+        .toEqual({ name: "actual", snapshot_name: "actual", timestamp });
+      expect(mock.calls).toHaveLength(1);
+    } finally {
+      client.close();
+    }
+  });
 
   it.each([{ timestamp: "2026-11-11T00:00:00Z" }, { created_at: "2026-11-11T00:00:00Z" }, {}])(
     "preserves authoritative name and optional timestamps %j", async (fields) => {

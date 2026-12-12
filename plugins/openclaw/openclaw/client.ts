@@ -276,7 +276,7 @@ function parseSnapshotList(text: string): MemoriaSnapshotSummary[] {
 }
 
 function parseSnapshotCreated(text: string, name: string): MemoriaSnapshotSummary {
-  const match = text.match(/^Snapshot '(.+)' created at (.+)$/);
+  const match = text.match(/^Snapshot '(.+)' created at(?: (.+))?$/s);
   return {
     name: match?.[1] ?? name,
     snapshot_name: match?.[1] ?? name,
