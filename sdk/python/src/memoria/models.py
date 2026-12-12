@@ -95,6 +95,9 @@ class Memory:
             raise MemoriaResponseError(error) from exc
         if not 0 <= confidence <= 1:
             raise MemoriaResponseError(error)
+        metadata = d.get("extra_metadata")
+        if metadata is not None:
+            _require_object(metadata, "memory extra_metadata")
         score = d.get("retrieval_score")
         if score is not None:
             score_error = "Invalid memory response: retrieval_score must be a finite number or null"
@@ -120,7 +123,7 @@ class Memory:
             observed_at=_parse_dt(d.get("observed_at")),
             created_at=_parse_dt(d.get("created_at")),
             retrieval_score=score,
-            extra_metadata=d.get("extra_metadata"),
+            extra_metadata=metadata,
         )
 
 
