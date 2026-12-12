@@ -1,6 +1,6 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { resolveExecutable, resolveOpenClawHome } from "../../scripts/platform.mjs";
@@ -48,8 +48,9 @@ describe("OpenClaw platform paths", () => {
     const root = mkdtempSync(join(tmpdir(), "memoria-path-"));
     const blockedBin = join(root, "blocked-bin");
     const validBin = join(root, "valid-bin");
-    const directoryCandidate = join(blockedBin, "memoria");
-    const fileCandidate = join(validBin, "memoria");
+    const command = process.platform === "win32" ? "memoria.exe" : "memoria";
+    const directoryCandidate = join(blockedBin, command);
+    const fileCandidate = join(validBin, command);
 
     try {
       mkdirSync(directoryCandidate, { recursive: true });
@@ -57,19 +58,17 @@ describe("OpenClaw platform paths", () => {
       writeFileSync(fileCandidate, "", { mode: 0o755 });
 
       expect(
-        resolveExecutable("memoria", {
-          platform: "linux",
-          env: { PATH: `${blockedBin}:${validBin}` },
+        resolveExecutable(command, {
+          env: { PATH: `${blockedBin}${delimiter}${validBin}` },
         }),
       ).toBe(fileCandidate);
       expect(
-        resolveExecutable("memoria", {
-          platform: "linux",
+        resolveExecutable(command, {
           env: { PATH: blockedBin },
         }),
       ).toBeNull();
       expect(
-        resolveExecutable(directoryCandidate, { platform: "linux", env: {} }),
+        resolveExecutable(directoryCandidate, { env: {} }),
       ).toBeNull();
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -85,14 +84,14 @@ describe("OpenClaw platform paths", () => {
         accessSync: () => {},
       }),
     ).toBeNull();
+    const explicit = resolve(tmpdir(), "memoria");
     expect(
-      resolveExecutable("/opt/memoria", {
-        platform: "linux",
+      resolveExecutable(explicit, {
         env: {},
-        existsSync: (candidate: string) => candidate === "/opt/memoria",
+        existsSync: (candidate: string) => candidate === explicit,
         accessSync: () => {},
         statSync: () => ({ isFile: () => true }),
       }),
-    ).toBe("/opt/memoria");
+    ).toBe(explicit);
   });
 });
