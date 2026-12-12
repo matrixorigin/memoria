@@ -160,9 +160,14 @@ class RetrieveResult:
             raise MemoriaResponseError(
                 "Invalid retrieve response: expected a results or items array"
             )
+        explain = d.get("explain")
+        if explain is not None and not isinstance(explain, dict):
+            raise MemoriaResponseError(
+                "Invalid retrieve response: explain must be an object or null"
+            )
         return cls(
             items=[Memory.from_dict(m) for m in results],
-            explain=d.get("explain"),
+            explain=explain,
         )
 
 
