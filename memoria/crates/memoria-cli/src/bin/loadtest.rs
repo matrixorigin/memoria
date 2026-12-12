@@ -428,7 +428,7 @@ async fn git_loop(c: &ApiClient, duration: Duration) -> Vec<Arc<Stats>> {
         iter += 1;
         let tag = fastrand::u32(10000..99999);
         let branch_name = format!("lt-{}-{iter}-{tag}", c.user_id);
-        let snap_name = format!("lt-s-{}-{iter}-{tag}", c.user_id);
+        let snap_name = format!("lts_{iter}_{tag}_{:016x}", fastrand::u64(..));
 
         // create safety snapshot
         c.post(
