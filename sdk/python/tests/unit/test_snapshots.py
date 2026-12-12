@@ -136,3 +136,20 @@ def test_supported_snapshot_page_is_forwarded(client, httpx_mock, limit, offset)
     httpx_mock.add_response(json={"snapshots": []})
     assert client.snapshots.list(limit=limit, offset=offset) == []
     assert dict(httpx_mock.get_request().url.params) == {"limit": str(limit), "offset": str(offset)}
+
+
+@pytest.mark.parametrize("count", [False, True, "0", 1.5, -1, 2**63])
+def test_list_rejects_invalid_memory_count(
+    httpx_mock: HTTPXMock, client: MemoriaClient, count: object
+) -> None:
+    httpx_mock.add_response(json={"snapshots": [{"name": "backup", "memory_count": count}]})
+    with pytest.raises(MemoriaResponseError, match="memory_count"):
+        client.snapshots.list()
+
+
+@pytest.mark.asyncio
+async def test_async_create_rejects_invalid_memory_count(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(status_code=201, json={"name": "backup", "memory_count": False})
+    async with AsyncMemoriaClient(base_url=BASE_URL, api_key=API_KEY) as client:
+        with pytest.raises(MemoriaResponseError, match="memory_count"):
+            await client.snapshots.create("backup")
