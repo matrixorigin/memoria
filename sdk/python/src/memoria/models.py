@@ -85,6 +85,13 @@ class Memory:
         content = d.get("content")
         if not isinstance(content, str):
             raise MemoriaResponseError("Invalid memory response: expected string content")
+        memory_type = d.get("memory_type", "semantic")
+        trust_tier = d.get("trust_tier", "T3")
+        for name, label in (("memory_type", memory_type), ("trust_tier", trust_tier)):
+            if not isinstance(label, str) or not label.strip():
+                raise MemoriaResponseError(
+                    f"Invalid memory response: {name} must be non-empty text"
+                )
         raw_confidence = d.get("initial_confidence", 0.65)
         error = "Invalid memory response: initial_confidence must be a finite number from 0 to 1"
         if isinstance(raw_confidence, bool):
@@ -112,8 +119,8 @@ class Memory:
         return cls(
             memory_id=memory_id,
             content=content,
-            memory_type=d.get("memory_type", "semantic"),
-            trust_tier=d.get("trust_tier", "T3"),
+            memory_type=memory_type,
+            trust_tier=trust_tier,
             initial_confidence=confidence,
             is_active=is_active,
             user_id=d.get("user_id", ""),
