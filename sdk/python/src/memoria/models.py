@@ -92,6 +92,14 @@ class Memory:
                 raise MemoriaResponseError(
                     f"Invalid memory response: {name} must be non-empty text"
                 )
+        if not isinstance(d.get("user_id", ""), str):
+            raise MemoriaResponseError("Invalid memory response: user_id must be a string")
+        for id_field in ("author_id", "subject_id", "session_id"):
+            value = d.get(id_field)
+            if value is not None and not isinstance(value, str):
+                raise MemoriaResponseError(
+                    f"Invalid memory response: {id_field} must be a string or null"
+                )
         raw_confidence = d.get("initial_confidence", 0.65)
         error = "Invalid memory response: initial_confidence must be a finite number from 0 to 1"
         if isinstance(raw_confidence, bool):
