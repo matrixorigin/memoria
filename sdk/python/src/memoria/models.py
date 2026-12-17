@@ -377,6 +377,11 @@ class GovernanceResult:
             raise MemoriaResponseError(
                 "Invalid governance response: cooldown_remaining_s must be a non-negative integer"
             )
+        status = d.get("status")
+        if status is not None and (not isinstance(status, str) or not status.strip()):
+            raise MemoriaResponseError(
+                "Invalid governance response: status must be non-blank text or null"
+            )
         warnings = d.get("warnings", [])
         if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
             raise MemoriaResponseError(
@@ -393,7 +398,7 @@ class GovernanceResult:
             quarantined=cls._count(d, "quarantined"),
             cleaned_stale=cls._count(d, "cleaned_stale"),
             orphan_graph_cleaned=cls._count(d, "orphan_graph_cleaned"),
-            status=d.get("status"),
+            status=status,
             conflicts_detected=cls._count(d, "conflicts_detected"),
             orphaned_scenes=cls._count(d, "orphaned_scenes"),
             promoted=cls._count(d, "promoted"),
