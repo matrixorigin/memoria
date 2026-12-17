@@ -207,6 +207,12 @@ class PurgeResult:
         count = d.get("purged")
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             raise MemoriaResponseError("purged must be a non-negative integer")
+        for name in ("snapshot_name", "warning"):
+            value = d.get(name)
+            if value is not None and not isinstance(value, str):
+                raise MemoriaResponseError(
+                    f"Invalid purge response: {name} must be a string or null"
+                )
         return cls(
             purged=count,
             snapshot_name=d.get("snapshot_name"),
