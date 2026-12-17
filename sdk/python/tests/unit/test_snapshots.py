@@ -153,3 +153,16 @@ async def test_async_create_rejects_invalid_memory_count(httpx_mock: HTTPXMock) 
     async with AsyncMemoriaClient(base_url=BASE_URL, api_key=API_KEY) as client:
         with pytest.raises(MemoriaResponseError, match="memory_count"):
             await client.snapshots.create("backup")
+
+
+@pytest.mark.parametrize("description", [False, 42, [], {}])
+def test_invalid_snapshot_description(httpx_mock, client, description):
+    httpx_mock.add_response(json={"name": "snap-1", "description": description})
+    with pytest.raises(MemoriaResponseError, match="description"):
+        client.snapshots.create("snap-1")
+
+
+async def test_async_invalid_snapshot_list_description(httpx_mock, async_client):
+    httpx_mock.add_response(json={"snapshots": [{"name": "snap-1", "description": []}]})
+    with pytest.raises(MemoriaResponseError, match="description"):
+        await async_client.snapshots.list()

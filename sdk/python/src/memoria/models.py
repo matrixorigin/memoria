@@ -232,10 +232,13 @@ class Snapshot:
             isinstance(count, bool) or not isinstance(count, int) or not 0 <= count < 2**63
         ):
             raise MemoriaResponseError("snapshot memory_count must be a non-negative i64 or null")
+        description = d.get("description")
+        if description is not None and not isinstance(description, str):
+            raise MemoriaResponseError("snapshot description must be a string or null")
         return cls(
             name=d["name"],
             created_at=_parse_dt(d.get("created_at")),
-            description=d.get("description"),
+            description=description,
             memory_count=count,
         )
 
