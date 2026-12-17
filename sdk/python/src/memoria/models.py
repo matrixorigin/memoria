@@ -40,11 +40,14 @@ def _parse_dt(value: object) -> datetime | None:
         # RFC 3339 timestamps can contain nanoseconds. Match datetime's newer
         # behavior: retain microseconds and truncate any finer precision.
         normalized = re.sub(
-            r"^([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}\.)([0-9]+)",
+            r"^([0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}\.)([0-9]+)",
             lambda match: match[1] + match[2][:6].ljust(6, "0"),
             value,
         )
-        dt = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
+        # RFC 3339 permits lower-case t and z as well as T and Z.
+        if normalized.endswith(("Z", "z")):
+            normalized = normalized[:-1] + "+00:00"
+        dt = datetime.fromisoformat(normalized)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt
