@@ -61,6 +61,18 @@ def _memory_path(memory_id: str, suffix: str = "") -> str:
     return f"/v1/memories/{encoded}{suffix}"
 
 
+def _validate_memory_id_branch(branch: str | None) -> None:
+    # The API trims explicit branch selectors and uses the active branch for
+    # blanks. The same ID can exist on both branches after a fork.
+    if branch is not None and (
+        not isinstance(branch, str) or not branch or branch != branch.strip()
+    ):
+        raise MemoriaValidationError(
+            "branch must be a non-empty string without surrounding whitespace "
+            "or None for the active branch"
+        )
+
+
 def _validate_list_page(limit: int, cursor: str | None) -> None:
     if type(limit) is not int:
         raise MemoriaValidationError("list: limit must be an integer")
@@ -614,6 +626,7 @@ class MemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> Memory:
+        _validate_memory_id_branch(branch)
         body = _strip_none({"new_content": new_content, "reason": reason, "branch": branch})
         # PUT, but not idempotent: the server mints a replacement record and
         # supersedes the original, so a replay 404s or creates a second one.
@@ -660,6 +673,7 @@ class MemoriesResource:
     ) -> None:
         # A retry may follow an active-branch change or delete a restored memory.
         # Only pre-send failures are safe to retry without explicit opt-in.
+        _validate_memory_id_branch(branch)
         params = _strip_none({"reason": reason, "branch": branch})
         self._client._request("DELETE", _memory_path(id), params=params, idempotent=False)
 
@@ -938,6 +952,7 @@ class AsyncMemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> Memory:
+        _validate_memory_id_branch(branch)
         body = _strip_none({"new_content": new_content, "reason": reason, "branch": branch})
         # PUT, but not idempotent — see the sync path.
         data = await self._client._arequest(
@@ -983,6 +998,7 @@ class AsyncMemoriesResource:
     ) -> None:
         # A retry may follow an active-branch change or delete a restored memory.
         # Only pre-send failures are safe to retry without explicit opt-in.
+        _validate_memory_id_branch(branch)
         params = _strip_none({"reason": reason, "branch": branch})
         await self._client._arequest(
             "DELETE", _memory_path(id), params=params, idempotent=False
