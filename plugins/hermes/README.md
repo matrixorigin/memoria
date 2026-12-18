@@ -262,6 +262,10 @@ total wall-clock deadlines: a stalled/slowly streaming request can outlive the
 host wait, and the host suppresses overlapping prefetch until it returns.
 
 Recalled content is untrusted data, JSON encoded and bounded by `context_chars`.
+Automatic recall prefers complete records. If no complete record fits, it includes
+the top hit's ID, type and a content excerpt marked `content_truncated: true`
+when space permits. The wrapper asks the model to verify the full record before
+relying on an excerpt. The limit includes the wrapper, warning and escaped JSON.
 Explicit tool arguments/results are bounded too.
 Search results exceeding the 30,000-character tool budget are bounded per hit,
 retaining each ID and a marked content excerpt when needed, so an oversized
