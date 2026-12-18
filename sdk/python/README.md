@@ -199,7 +199,7 @@ from memoria import (
     MemoriaUnprocessableError,# 422 — server-side validation (empty content, bad type, etc.)
     MemoriaServerError,       # 5xx
     MemoriaValidationError,   # local validation (request not sent)
-    MemoriaResponseError,     # malformed successful memory page response
+    MemoriaResponseError,     # unexpected response shape on HTTP success
 )
 
 try:
@@ -210,11 +210,12 @@ except MemoriaAuthError:
     print("Check your API key, or you may have hit the rate limit")
 ```
 
-`ping()` raises `MemoriaConnectionError` for network failures and `MemoriaAPIError` (or a
-subclass) for HTTP error responses — callers can distinguish the two:
+`ping()` accepts `ok` or a JSON object with `"status": "ok"` from `/health`.
+Empty successful responses (204, empty 200 or JSON `null`) remain accepted for compatibility.
+This checks API reachability. Database readiness is a separate check at `/health/instance`.
 
 ```python
-from memoria import MemoriaAPIError, MemoriaConnectionError
+from memoria import MemoriaAPIError, MemoriaConnectionError, MemoriaResponseError
 
 try:
     client.ping()
@@ -222,6 +223,8 @@ except MemoriaConnectionError:
     print("Cannot reach the server")
 except MemoriaAPIError as e:
     print(f"Server returned HTTP {e.status_code}: {e.detail}")
+except MemoriaResponseError:
+    print("Unexpected health response. Check the base URL and proxy routing.")
 ```
 
 ## Compatibility Matrix
