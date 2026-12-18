@@ -44,6 +44,37 @@ def test_delete_bulk_names(httpx_mock: HTTPXMock, client: MemoriaClient) -> None
     client.snapshots.delete(names=["snap-1", "snap-2"])
 
 
+@pytest.mark.parametrize("names", ["jan,feb", {"jan": True}, ["jan", None], [42, "feb"]])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_delete_rejects_malformed_names_before_dispatch(
+    sync_client, async_client, httpx_mock, names, asynchronous
+):
+    httpx_mock.add_response(is_optional=True, json={"result": "ok"})
+    with pytest.raises(MemoriaValidationError, match="names"):
+        if asynchronous:
+            await async_client.snapshots.delete(names=names)
+        else:
+            sync_client.snapshots.delete(names=names)
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize("names", [[], ["jan,feb"]])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_delete_preserves_explicit_name_array(
+    sync_client, async_client, httpx_mock, names, asynchronous
+):
+    httpx_mock.add_response(
+        method="POST",
+        url=f"{BASE_URL}/v1/snapshots/delete",
+        match_json={"names": names},
+        json={"result": "ok"},
+    )
+    if asynchronous:
+        await async_client.snapshots.delete(names=names)
+    else:
+        sync_client.snapshots.delete(names=names)
+
+
 def test_delete_prefix(httpx_mock: HTTPXMock, client: MemoriaClient) -> None:
     httpx_mock.add_response(status_code=200, json={"deleted": 5})
     client.snapshots.delete(prefix="pre_")

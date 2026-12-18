@@ -25,7 +25,13 @@ def _snapshot_path(name: str, suffix: str = "") -> str:
     return f"/v1/snapshots/{encoded}{suffix}"
 
 
-def _validate_delete_prefix(prefix: str | None) -> None:
+def _validate_delete_filters(names: list[str] | None, prefix: str | None) -> None:
+    # The server splits scalar names on commas and ignores non-string array
+    # entries. Reject malformed input before it can select a different set.
+    if names is not None and (
+        not isinstance(names, list) or any(not isinstance(name, str) for name in names)
+    ):
+        raise MemoriaValidationError("delete: names must be a list of strings")
     # The API implements prefix deletion with starts_with(). An empty prefix
     # therefore matches every visible snapshot instead of acting as a no-op.
     if prefix is not None and not prefix.strip():
@@ -127,7 +133,7 @@ class SnapshotsResource:
         Ambiguous failures are not retried by default: a snapshot can be
         recreated with the same name before the client retries.
         """
-        _validate_delete_prefix(prefix)
+        _validate_delete_filters(names, prefix)
         selectors = sum(
             [
                 1 if name is not None else 0,
@@ -190,7 +196,7 @@ class AsyncSnapshotsResource:
         older_than: str | None = None,
     ) -> None:
         """Delete snapshots; ambiguous failures are not retried by default."""
-        _validate_delete_prefix(prefix)
+        _validate_delete_filters(names, prefix)
         selectors = sum(
             [
                 1 if name is not None else 0,
