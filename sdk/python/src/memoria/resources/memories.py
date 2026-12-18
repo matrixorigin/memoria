@@ -38,6 +38,14 @@ def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None}
 
 
+def _validate_batch_write_fields(items: list[dict[str, Any]]) -> None:
+    # Match the API's validate_batch_write_fields, including its field order.
+    # A JSON null is equivalent to omission. Zero and empty strings are explicit.
+    for field in ("idempotency_key", "observed_at", "initial_confidence"):
+        if any(isinstance(item, dict) and item.get(field) is not None for item in items):
+            raise MemoriaValidationError(f"store_batch: {field} requires memories.store()")
+
+
 def _parse_memory_list(data: Any, expected_count: int) -> builtins.list[Memory]:
     """Parse a batch-store response, which must be a JSON array of memories."""
     if not isinstance(data, list):
@@ -428,6 +436,7 @@ class MemoriesResource:
         expected_count = len(items)
         if expected_count > 100:
             raise MemoriaValidationError("store_batch: items must not exceed 100")
+        _validate_batch_write_fields(items)
         # Server field name is "memories", not "items"
         body: dict[str, Any] = {"memories": items}
         if branch is not None:
@@ -752,6 +761,7 @@ class AsyncMemoriesResource:
         expected_count = len(items)
         if expected_count > 100:
             raise MemoriaValidationError("store_batch: items must not exceed 100")
+        _validate_batch_write_fields(items)
         # Server field name is "memories", not "items"
         body: dict[str, Any] = {"memories": items}
         if branch is not None:
