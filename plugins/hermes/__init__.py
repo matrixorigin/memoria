@@ -185,16 +185,26 @@ def _profile_json(page: dict) -> str:
         candidate = {"items": items + [row], "next_cursor": row["memory_id"], "truncated": True}
         if len(encode(candidate)) > 30000:
             if not items:
-                # Preserve this record's identity and a clearly marked content excerpt.
+                # Metadata alone can overflow the page. Try the whole text first,
+                # including the actual cursor and flags in the serialized budget.
                 slim = {
                     "memory_id": row["memory_id"],
                     "memory_type": row.get("memory_type"),
-                    "content": str(row.get("content", ""))[:6000],
-                    "content_truncated": True,
+                    "content": str(row.get("content", "")),
+                    "content_truncated": False,
                 }
-                while len(encode({"items": [slim], "next_cursor": row["memory_id"]})) > 29500:
-                    slim["content"] = slim["content"][: len(slim["content"]) // 2]
-                items.append(slim)
+                cursor = row["memory_id"] if len(page["items"]) > 1 else page["next_cursor"]
+                reduced = {"items": [slim], "next_cursor": cursor, "truncated": True}
+                while len(encode(reduced)) > 30000:
+                    length = len(slim["content"])
+                    if not length:
+                        raise APIError("invalid_response")
+                    # Switching False to True saves one JSON character on its own.
+                    # Always shorten the text before marking it as an excerpt.
+                    keep = length // 2 if slim["content_truncated"] else min(6000, length - 1)
+                    slim["content"] = slim["content"][:keep]
+                    slim["content_truncated"] = True
+                return encode(reduced)
             break
         items.append(row)
     cursor = items[-1]["memory_id"] if len(items) < len(page["items"]) else page["next_cursor"]
