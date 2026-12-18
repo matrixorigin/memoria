@@ -6,7 +6,7 @@ import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
-from memoria import AsyncMemoriaClient, MemoriaClient
+from memoria import AsyncMemoriaClient, MemoriaClient, MemoriaValidationError
 from tests.conftest import API_KEY, BASE_URL
 
 NAMES = [
@@ -17,6 +17,7 @@ NAMES = [
     (".", b"%2E"),
     ("..", b"%2E%2E"),
     ("simple-name", b"simple-name"),
+    (" a ", b"%20a%20"),
 ]
 OPERATIONS = [
     ("checkout", b"/checkout", {}),
@@ -77,3 +78,17 @@ async def test_async_branch_name_is_one_segment(
     async with AsyncMemoriaClient(base_url=BASE_URL, api_key=API_KEY, max_retries=0) as client:
         await getattr(client.branches, operation)(name, **kwargs)
     assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("operation,suffix,kwargs", [*OPERATIONS, ("create", b"", {})])
+@pytest.mark.parametrize("name", ["", None, b"main"])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_invalid_branch_name_never_sent(
+    sync_client, async_client, httpx_mock, operation, suffix, kwargs, name, asynchronous
+):
+    with pytest.raises(MemoriaValidationError, match="branch name"):
+        if asynchronous:
+            await getattr(async_client.branches, operation)(name, **kwargs)
+        else:
+            getattr(sync_client.branches, operation)(name, **kwargs)
+    assert not httpx_mock.get_requests()

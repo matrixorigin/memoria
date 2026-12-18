@@ -6,7 +6,7 @@ import builtins
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from ..exceptions import MemoriaConnectionError, MemoriaResponseError
+from ..exceptions import MemoriaConnectionError, MemoriaResponseError, MemoriaValidationError
 from ..models import ApplyResult, Branch, _require_object
 
 if TYPE_CHECKING:
@@ -17,9 +17,15 @@ def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None}
 
 
+def _validate_branch_name(name: str) -> None:
+    if not isinstance(name, str) or not name:
+        raise MemoriaValidationError("branch name must be a non-empty string")
+
+
 def _branch_path(name: str, suffix: str = "") -> str:
     # Display names are data, not URL syntax. Preserve literal percent signs
     # and dot-only names that httpx would otherwise normalize as navigation.
+    _validate_branch_name(name)
     encoded = quote(name, safe="")
     if name in {".", ".."}:
         encoded = "%2E" * len(name)
@@ -54,6 +60,7 @@ class BranchesResource:
         self._client = client
 
     def create(self, name: str) -> Branch:
+        _validate_branch_name(name)
         data = self._client._request("POST", "/v1/branches", json={"name": name})
         return _branch_creation_response(data, name)
 
@@ -142,6 +149,7 @@ class AsyncBranchesResource:
         self._client = client
 
     async def create(self, name: str) -> Branch:
+        _validate_branch_name(name)
         data = await self._client._arequest("POST", "/v1/branches", json={"name": name})
         return _branch_creation_response(data, name)
 
