@@ -333,6 +333,22 @@ def _validate_fulltext_search(
     return _normalize_fulltext_memory_types(memory_types)
 
 
+def _validate_correction_filters(
+    subject_id: str | None,
+    memory_types: list[str] | None,
+) -> None:
+    # The server drops blank filters before picking a single memory to overwrite.
+    # An explicit [] already means unrestricted types, just like omission.
+    if isinstance(subject_id, str) and not subject_id.strip():
+        raise MemoriaValidationError("correct_by_query: subject_id must not be blank")
+    if (
+        isinstance(memory_types, (list, tuple))
+        and memory_types
+        and all(isinstance(value, str) and not value.strip() for value in memory_types)
+    ):
+        raise MemoriaValidationError("correct_by_query: memory_types must not be all blank")
+
+
 def _validate_purge_selectors(
     memory_ids: list[str] | None,
     topic: str | None,
@@ -636,6 +652,7 @@ class MemoriesResource:
     ) -> Memory:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("correct_by_query: session_scope requires session_id")
+        _validate_correction_filters(subject_id, memory_types)
         body = _strip_none(
             {
                 "query": query,
@@ -959,6 +976,7 @@ class AsyncMemoriesResource:
     ) -> Memory:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("correct_by_query: session_scope requires session_id")
+        _validate_correction_filters(subject_id, memory_types)
         body = _strip_none(
             {
                 "query": query,
