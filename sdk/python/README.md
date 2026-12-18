@@ -84,6 +84,13 @@ be a non-negative integer; negative values, booleans, and non-integer values rai
 allocated. This setting only limits attempts permitted by the existing retry
 policy; it does not enable retries of unsafe writes.
 
+For an eligible HTTP 503 retry, both clients wait for the longer of the
+exponential backoff and a single valid `Retry-After` value (seconds or an HTTP
+date). If the server asks for more time than both the configured `timeout`
+and the normal backoff, the client raises the original `MemoriaServerError`
+immediately. Missing, repeated or malformed headers leave the backoff unchanged.
+The header never makes a request eligible for retry.
+
 ## Resources
 
 ### memories

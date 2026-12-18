@@ -14,7 +14,10 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -173,6 +176,48 @@ def _backoff(attempt: int) -> float:
     return 0.5 * float(2**attempt)
 
 
+# The mail date parser also accepts arbitrary time zones and trailing text.
+# Restrict it to a single HTTP date (IMF-fixdate, RFC 850 or asctime).
+_DAY = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)"
+_LONG_DAY = r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
+_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+_CLOCK = r"[0-9]{2}:[0-9]{2}:[0-9]{2}"
+_HTTP_DATE = re.compile(
+    rf"{_DAY}, [0-9]{{2}} {_MONTH} [0-9]{{4}} {_CLOCK} GMT"
+    rf"|{_LONG_DAY}, [0-9]{{2}}-{_MONTH}-[0-9]{{2}} {_CLOCK} GMT"
+    rf"|{_DAY} {_MONTH} [ 0-9][0-9] {_CLOCK} [0-9]{{4}}"
+)
+
+
+def _retry_delay(resp: httpx.Response, attempt: int, timeout: float) -> float:
+    """Apply Retry-After only once the caller has allowed another attempt."""
+    delay = _backoff(attempt)
+    if resp.status_code != 503:
+        return delay
+    values = resp.headers.get_list("Retry-After")
+    if len(values) != 1:
+        return delay
+    value = values[0].strip()
+    if value.isascii() and value.isdigit():
+        # Huge decimal values become infinity and exceed the finite timeout.
+        requested = float(value)
+    else:
+        if not _HTTP_DATE.fullmatch(value):
+            return delay
+        try:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:  # The obsolete asctime HTTP-date is UTC.
+                when = when.replace(tzinfo=timezone.utc)
+            requested = when.timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return delay
+
+    # Do not retry early or let a server impose an unbounded extra wait.
+    if requested > max(timeout, delay):
+        raise _map_error(resp)
+    return max(delay, requested)
+
+
 class _HttpTransport:
     """Shared state and helpers. Subclasses provide the actual HTTP call."""
 
@@ -300,7 +345,7 @@ class _HttpTransport:
                 _should_retry(method, resp.status_code, self._retry_unsafe_writes, idempotent)
                 and attempt < self._max_retries
             ):
-                time.sleep(_backoff(attempt))
+                time.sleep(_retry_delay(resp, attempt, self._timeout))
                 continue
 
             raise _map_error(resp)
@@ -377,7 +422,7 @@ class _HttpTransport:
                 _should_retry(method, resp.status_code, self._retry_unsafe_writes, idempotent)
                 and attempt < self._max_retries
             ):
-                await asyncio.sleep(_backoff(attempt))
+                await asyncio.sleep(_retry_delay(resp, attempt, self._timeout))
                 continue
 
             raise _map_error(resp)
