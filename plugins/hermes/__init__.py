@@ -558,17 +558,20 @@ class MemoriaMemoryProvider(MemoryProvider):
                 )
             elif tool_name == "memoria_profile":
                 # Listing profile records lets us verify subjects, unlike a plain aggregate string.
-                page = self._read.request(
-                    "GET",
-                    "/v1/memories",
-                    params={
-                        "subject_id": self._subject,
-                        "branch": self._cfg.branch,
-                        "memory_type": "profile",
-                        "limit": args.get("limit", 50),
-                        **({"cursor": args["cursor"]} if args.get("cursor") else {}),
-                    },
-                )
+                params = {
+                    "subject_id": self._subject,
+                    "branch": self._cfg.branch,
+                    "memory_type": "profile",
+                    "limit": args.get("limit", 50),
+                    **({"cursor": args["cursor"]} if args.get("cursor") else {}),
+                }
+                try:
+                    page = self._read.request("GET", "/v1/memories", params=params)
+                except APIError as exc:
+                    # A full page can exceed the HTTP cap before _profile_json can trim it.
+                    if exc.code != "response_too_large" or params["limit"] == 1:
+                        raise
+                    page = self._read.request("GET", "/v1/memories", params={**params, "limit": 1})
                 result = page.get("items") if isinstance(page, dict) else None
                 if not isinstance(result, list) or any(
                     not isinstance(r, dict) or r.get("subject_id") != self._subject for r in result

@@ -353,6 +353,53 @@ def test_profile_pages_after_output_budget_truncation(factory):
     assert second["result"]["items"][0]["memory_id"] == rows[1]["memory_id"]
 
 
+def test_profile_reduces_oversized_http_page_without_losing_position(factory):
+    make, server = factory
+    p = make(branch="notes")
+    rows = [
+        {
+            "memory_id": f"{i:032x}",
+            "subject_id": p._subject,
+            "memory_type": "profile",
+            "content": "x" * 22000,
+        }
+        for i in range(51, 0, -1)
+    ]
+
+    def profile(request):
+        params = request.url.params
+        remaining = [row for row in rows if row["memory_id"] < params["cursor"]]
+        items = remaining[: int(params["limit"])]
+        cursor = items[-1]["memory_id"] if len(remaining) > len(items) else None
+        return httpx.Response(200, json={"items": items, "next_cursor": cursor})
+
+    server.profile_handler = profile
+    first = call(p, "profile", cursor=rows[0]["memory_id"])
+    assert first["success"], first
+    assert first["result"]["items"] == rows[1:2]
+    assert first["result"]["next_cursor"] == rows[1]["memory_id"]
+    original, retry = [params for _, _, _, params in server.calls]
+    assert original == {
+        "branch": "notes",
+        "subject_id": p._subject,
+        "memory_type": "profile",
+        "cursor": rows[0]["memory_id"],
+        "limit": "50",
+    }
+    assert retry == {**original, "limit": "1"}
+    second = call(p, "profile", cursor=first["result"]["next_cursor"], limit=1)
+    assert second["result"]["items"] == rows[2:3]
+
+
+@pytest.mark.parametrize("limit, attempts", [(1, 1), (50, 2)])
+def test_profile_stops_when_one_record_exceeds_http_budget(factory, limit, attempts):
+    make, server = factory
+    p = make()
+    server.profile_handler = lambda r: httpx.Response(200, content=b"x" * (1024 * 1024 + 1))
+    assert call(p, "profile", limit=limit)["error"] == "response_too_large"
+    assert len(server.calls) == attempts
+
+
 def test_profile_preserves_oversized_first_record_identity(factory):
     make, server = factory
     p = make()
