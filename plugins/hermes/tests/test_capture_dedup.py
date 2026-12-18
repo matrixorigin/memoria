@@ -217,6 +217,30 @@ def test_persisted_preview_requires_a_complete_successful_scoped_receipt(factory
     assert plugin._turn_saved_ids(messages, p._subject) == []
 
 
+@pytest.mark.parametrize("deduplicated", [False, True])
+@pytest.mark.parametrize("bad_item", [None, {}, {"memory_id": 7}, {"memory_id": "  "}])
+def test_invalid_capture_receipt_keeps_payload_for_manual_recovery(factory, deduplicated, bad_item):
+    make, server = factory
+    p = make(auto_capture=True)
+    server.observe_handler = lambda request, body: httpx.Response(
+        200, json={"memories": [{"memory_id": "saved"}, bad_item]}
+    )
+    messages = write_messages(p._subject) if deduplicated else []
+    p.sync_turn("remember", "okay", messages=messages)
+    eventually(lambda: p._outbox.counts(p._binding) in ({"done": 1}, {"uncertain": 1}))
+    p.shutdown()
+    with p._outbox.db() as db:
+        row = db.execute("SELECT state, error, payload FROM events").fetchone()
+        assert row["state"] == "uncertain"
+        assert row["error"] == "invalid_observe_response"
+        assert json.loads(row["payload"]) == server.calls[0][2]
+    restored = make(home=p._home, auto_capture=True)
+    restored.sync_turn("remember", "okay", messages=messages)
+    assert restored._outbox.counts(restored._binding) == {"uncertain": 1}
+    expected_path = "/v1/observe/deduplicated" if deduplicated else "/v1/observe"
+    assert [path for _, path, _, _ in server.calls] == [expected_path]
+
+
 def test_old_server_rejection_never_falls_back_to_plain_observe(factory):
     make, server = factory
     p = make(auto_capture=True)
