@@ -170,6 +170,16 @@ client.branches.pick("experiment-1", selector={"type": "key_list", "keys": ["mem
 client.branches.delete("experiment-1")
 ```
 
+### profile
+
+```python
+profile = client.profile.me(subject_id="customer/a", branch="release")
+```
+
+Omit either filter or pass `None` to use the server default. Both sync and
+async clients raise `MemoriaValidationError` before sending a request if a
+supplied filter is blank or is not a string.
+
 ### governance
 
 ```python
