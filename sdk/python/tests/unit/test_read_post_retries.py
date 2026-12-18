@@ -11,6 +11,7 @@ from memoria.exceptions import (
     MemoriaConnectionError,
     MemoriaServerError,
     MemoriaUnprocessableError,
+    MemoriaValidationError,
 )
 from tests.conftest import API_KEY, BASE_URL, MEMORY_STUB
 
@@ -173,6 +174,28 @@ def test_pick_retries_only_previews(invoke, dry_run):
         assert bodies[0] == bodies[1]
         assert bodies[0]["dry_run"] == dry_run
         assert delays == [0.5]
+
+
+@pytest.mark.parametrize("mode", ["candidate", "candidates ", "CANDIDATES", "", None, False, []])
+def test_reflect_rejects_invalid_mode_before_dispatch(invoke, mode):
+    call, delays = invoke
+
+    def handler(request):
+        pytest.fail(f"unexpected reflection request: {request.content!r}")
+
+    with pytest.raises(MemoriaValidationError, match="mode"):
+        call(handler, "reflect", {"mode": mode, "force": True}, resource="governance")
+    assert delays == []
+
+
+def test_reflect_omitted_mode_still_sends_auto(invoke):
+    call, _ = invoke
+
+    def handler(request):
+        assert json.loads(request.content) == {"mode": "auto"}
+        return httpx.Response(200, json={"scenes_created": 0})
+
+    assert call(handler, "reflect", {}, resource="governance").scenes_created == 0
 
 
 @pytest.mark.parametrize("mode", ["candidates", "auto", "internal"])
