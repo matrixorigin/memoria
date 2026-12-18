@@ -285,6 +285,11 @@ def _normalize_fulltext_memory_types(
     return normalized or None
 
 
+def _validate_top_k(top_k: int, operation: str) -> None:
+    if type(top_k) is not int or not 1 <= top_k <= 100:
+        raise MemoriaValidationError(f"{operation}: top_k must be an integer between 1 and 100")
+
+
 def _validate_fulltext_search(
     query: str,
     extra_metadata_filter: dict[str, Any] | None,
@@ -451,6 +456,7 @@ class MemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("retrieve: session_scope requires session_id")
+        _validate_top_k(top_k, "retrieve")
         body = _strip_none(
             {
                 "query": query,
@@ -480,6 +486,7 @@ class MemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("search: session_scope requires session_id")
+        _validate_top_k(top_k, "search")
         body = _strip_none(
             {
                 "query": query,
@@ -775,6 +782,7 @@ class AsyncMemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("retrieve: session_scope requires session_id")
+        _validate_top_k(top_k, "retrieve")
         body = _strip_none(
             {
                 "query": query,
@@ -804,6 +812,7 @@ class AsyncMemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("search: session_scope requires session_id")
+        _validate_top_k(top_k, "search")
         body = _strip_none(
             {
                 "query": query,

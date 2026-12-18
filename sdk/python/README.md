@@ -95,6 +95,9 @@ mem = client.memories.store(content="...", memory_type="semantic")
 # Batch store (max 100 items, max 32 KiB per item)
 mems = client.memories.store_batch([{"content": "a"}, {"content": "b"}])
 
+# Both sync and async retrieve/search require an integer top_k from 1 to 100.
+# Omit it to use 5 for retrieve or 10 for search. Invalid values raise
+# MemoriaValidationError before the request is sent.
 # Retrieve (hybrid vector + fulltext)
 result = client.memories.retrieve(query="...", top_k=5)
 
