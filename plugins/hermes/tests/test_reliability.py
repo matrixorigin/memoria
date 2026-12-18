@@ -187,6 +187,44 @@ def test_late_finish_cannot_overwrite_manual_action_or_new_claim(tmp_path, actio
         assert box.counts("binding") == {"discarded": 1}
 
 
+@pytest.mark.parametrize("action", ["discard", "retry"])
+def test_diagnostics_recovers_only_the_expired_claim_on_an_inactive_binding(
+    tmp_path, capsys, action
+):
+    box = Outbox(tmp_path / "plugin-data/memoria")
+    for history in ("first", "second"):
+        box.enqueue("old", {"messages": []}, history)
+    old = box.claim("old")
+    other = box.claim("old")
+    home = ["--home", str(tmp_path)]
+    command = [*home, "--" + action, old["id"]]
+    if action == "retry":
+        command.append("--acknowledge-duplicate-risk")
+    with pytest.raises(SystemExit):
+        diagnostics(command)
+    assert box.counts("old") == {"inflight": 2}
+
+    with box.db() as db:
+        db.execute("UPDATE events SET updated=?", (time.time() - 121,))
+    assert box.claim("current") is None
+    if action == "retry":
+        with pytest.raises(SystemExit):
+            diagnostics([*home, "--retry", old["id"]])
+        assert "Retry can duplicate" in capsys.readouterr().err
+        assert box.counts("old") == {"inflight": 2}
+
+    diagnostics(command)
+    assert not box.finish(old["id"], "done", claim_token=old["claim_token"])
+    assert box.finish(other["id"], "done", claim_token=other["claim_token"])
+    assert box.claim("current") is None
+    if action == "retry":
+        new = box.claim("old")
+        assert new["id"] == old["id"]
+        assert new["claim_token"] != old["claim_token"]
+    else:
+        assert box.counts("old") == {"discarded": 1, "done": 1}
+
+
 def test_safe_manual_retry_needs_no_duplicate_ack(tmp_path, capsys):
     box = Outbox(tmp_path / "plugin-data/memoria")
     box.enqueue("binding", {"messages": []}, "history")
