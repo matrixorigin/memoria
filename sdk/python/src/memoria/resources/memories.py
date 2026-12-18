@@ -353,6 +353,16 @@ def _validate_purge_selectors(
         raise MemoriaValidationError("purge: memory_types requires session_id")
 
 
+def _validate_store_confidence(value: float | None) -> None:
+    # Match the service's probability range before JSON encoding can fail on NaN or infinity.
+    if value is not None and (
+        isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1
+    ):
+        raise MemoriaValidationError(
+            "store: initial_confidence must be a finite number between 0 and 1"
+        )
+
+
 def _replay_safe_store(idempotency_key: str | None, branch: str | None) -> bool | None:
     """Return ``True`` only when a keyed store may be replayed automatically.
 
@@ -398,6 +408,7 @@ class MemoriesResource:
         second memory. Without an explicit branch a keyed store follows the
         normal (non-replaying) write policy.
         """
+        _validate_store_confidence(initial_confidence)
         body = _strip_none(
             {
                 "content": content,
@@ -722,6 +733,7 @@ class AsyncMemoriesResource:
         automatic replay requires both ``idempotency_key`` and an explicit,
         non-blank ``branch``.
         """
+        _validate_store_confidence(initial_confidence)
         body = _strip_none(
             {
                 "content": content,
