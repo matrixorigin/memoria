@@ -270,7 +270,7 @@ Hermes performs its provider
 egress secret redaction before invoking the plugin. Auto capture strips this
 provider's recalled-context wrapper and skips compaction summary messages. It
 does not upload images, tool calls, tool results or system messages. Oversized
-turns are skipped and reported, rather than silently truncated.
+turns above `max_capture_chars` are skipped and reported.
 The tested Hermes host wraps provider output as “authoritative reference data”.
 That outer guidance conflicts with this plugin's inner untrusted-data instruction;
 the plugin cannot change the host wrapper and does not promise injection immunity.
@@ -312,8 +312,17 @@ routing, then manually retry the failed queue record. A marked business 404
 (for example, a deleted branch) remains `not_found`. The plugin never retries
 that turn against the old
 plain observe route. With exclusions, a missing/failing LLM is an error rather
-than a fallback to raw-message storage. Ordinary turns without successful explicit
-writes continue to use `/v1/observe` with its existing behavior.
+than a fallback to raw-message storage.
+
+For turns without exclusions, Hermes uses `/v1/observe/complete` when a message
+exceeds 500 characters and the exchange fits the API's 6,000-byte UTF-8 budget,
+including each `[role]: ` prefix and newline. This preserves late corrections for
+extraction. Older servers may return 404. The outbox retains that failed turn for
+manual recovery after an upgrade and never resends it to the shorter window.
+Shorter turns and exchanges over the complete budget keep using `/v1/observe`.
+Both that route and `/v1/observe/deduplicated` give the LLM only the first 500
+characters of each message.
+
 The old route intentionally also accepts exclusions, but retains its original
 500 mapping for service errors. The dedicated route returns typed business errors
 and marks handler responses with `X-Memoria-Observe-Deduplicated: 1`.
