@@ -61,12 +61,18 @@ def _memory_path(memory_id: str, suffix: str = "") -> str:
     return f"/v1/memories/{encoded}{suffix}"
 
 
-def _validate_list_page(limit: int, cursor: str | None) -> None:
+def _list_params(limit: int, cursor: str | None, **filters: str | None) -> dict[str, Any]:
     if type(limit) is not int:
         raise MemoriaValidationError("list: limit must be an integer")
     if limit < 1 or limit > 500:
         raise MemoriaValidationError("list: limit must be between 1 and 500")
     _validate_memory_cursor(cursor, "list")
+    # A blank filter can disappear during server normalization. HTTPX also
+    # drops empty sequences, turning an explicit selector into an omitted one.
+    for name, value in filters.items():
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise MemoriaValidationError(f"list: {name} must be a non-empty string when provided")
+    return _strip_none({"limit": limit, "cursor": cursor, **filters})
 
 
 def _validate_memory_cursor(cursor: str | None, operation: str) -> None:
@@ -551,17 +557,14 @@ class MemoriesResource:
         trust_tier: str | None = None,
         branch: str | None = None,
     ) -> MemoryPage:
-        _validate_list_page(limit, cursor)
-        params = _strip_none(
-            {
-                "limit": limit,
-                "cursor": cursor,
-                "memory_type": memory_type,
-                "session_id": session_id,
-                "subject_id": subject_id,
-                "trust_tier": trust_tier,
-                "branch": branch,
-            }
+        params = _list_params(
+            limit,
+            cursor,
+            memory_type=memory_type,
+            session_id=session_id,
+            subject_id=subject_id,
+            trust_tier=trust_tier,
+            branch=branch,
         )
         data = self._client._request("GET", "/v1/memories", params=params)
         return MemoryPage.from_dict(data)
@@ -875,17 +878,14 @@ class AsyncMemoriesResource:
         trust_tier: str | None = None,
         branch: str | None = None,
     ) -> MemoryPage:
-        _validate_list_page(limit, cursor)
-        params = _strip_none(
-            {
-                "limit": limit,
-                "cursor": cursor,
-                "memory_type": memory_type,
-                "session_id": session_id,
-                "subject_id": subject_id,
-                "trust_tier": trust_tier,
-                "branch": branch,
-            }
+        params = _list_params(
+            limit,
+            cursor,
+            memory_type=memory_type,
+            session_id=session_id,
+            subject_id=subject_id,
+            trust_tier=trust_tier,
+            branch=branch,
         )
         data = await self._client._arequest("GET", "/v1/memories", params=params)
         return MemoryPage.from_dict(data)
