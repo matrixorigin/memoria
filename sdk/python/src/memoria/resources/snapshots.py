@@ -72,7 +72,7 @@ def _parse_snapshot_list(data: Any) -> builtins.list[Snapshot]:
     if any(
         not isinstance(item, dict)
         or not isinstance(item.get("name"), str)
-        or not item["name"]
+        or not item["name"].strip()
         for item in items
     ):
         raise MemoriaConnectionError("snapshot list response contains an invalid snapshot")
