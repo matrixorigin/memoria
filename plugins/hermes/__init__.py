@@ -614,6 +614,15 @@ class MemoriaMemoryProvider(MemoryProvider):
                     result = self._read.request(
                         "POST", path + "/feedback", json={"signal": args["signal"]}
                     )
+                    # Older receipts contain only the ID. Check echoed fields when present.
+                    if (
+                        not isinstance(result, dict)
+                        or not isinstance(result.get("feedback_id"), str)
+                        or not result["feedback_id"].strip()
+                        or result.get("memory_id", memory_id) != memory_id
+                        or result.get("signal", args["signal"]) != args["signal"]
+                    ):
+                        raise APIError("invalid_mutation_response", uncertain=True)
             if tool_name in {"memoria_store", "memoria_update"} and (
                 not isinstance(result, dict)
                 or not isinstance(result.get("memory_id"), str)
