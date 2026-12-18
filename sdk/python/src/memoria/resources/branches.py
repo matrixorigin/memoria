@@ -58,7 +58,7 @@ class BranchesResource:
         return _branch_creation_response(data, name)
 
     def list(self) -> list[Branch]:
-        data = self._client._request("GET", "/v1/branches")
+        data = self._client._request("GET", "/v1/branches", reject_empty_json=True)
         return _parse_branch_list(data)
 
     def checkout(self, name: str) -> None:
@@ -146,7 +146,7 @@ class AsyncBranchesResource:
         return _branch_creation_response(data, name)
 
     async def list(self) -> list[Branch]:
-        data = await self._client._arequest("GET", "/v1/branches")
+        data = await self._client._arequest("GET", "/v1/branches", reject_empty_json=True)
         return _parse_branch_list(data)
 
     async def checkout(self, name: str) -> None:
