@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -37,6 +38,25 @@ def _branch_creation_response(data: Any, name: str) -> Branch:
     raise MemoriaConnectionError("Invalid branch creation response")
 
 
+def _validate_checkout_response(data: Any, name: str) -> None:
+    # Subsequent writes without an explicit branch use the server's active branch.
+    receipt = _require_object(data, "branch checkout")
+    # Keep the legacy acknowledgement exact: health endpoints also return status=ok.
+    if receipt == {"status": "ok"}:
+        return
+    result = receipt.get("result")
+    if (
+        receipt.keys() == {"result"}
+        and isinstance(result, str)
+        and re.fullmatch(
+            rf"Switched to branch '{re.escape(name)}'(?:\. [0-9]+ memories on this branch\.)?",
+            result,
+        )
+    ):
+        return
+    raise MemoriaResponseError("Invalid branch checkout response: switch not confirmed")
+
+
 def _parse_branch_list(data: Any) -> list[Branch]:
     if isinstance(data, dict):
         if "branches" not in data:
@@ -62,7 +82,8 @@ class BranchesResource:
         return _parse_branch_list(data)
 
     def checkout(self, name: str) -> None:
-        self._client._request("POST", _branch_path(name, "/checkout"), json={})
+        data = self._client._request("POST", _branch_path(name, "/checkout"), json={})
+        _validate_checkout_response(data, name)
 
     def diff(self, name: str) -> dict[str, Any]:
         """Return high-level diff statistics (no pagination)."""
@@ -150,7 +171,8 @@ class AsyncBranchesResource:
         return _parse_branch_list(data)
 
     async def checkout(self, name: str) -> None:
-        await self._client._arequest("POST", _branch_path(name, "/checkout"), json={})
+        data = await self._client._arequest("POST", _branch_path(name, "/checkout"), json={})
+        _validate_checkout_response(data, name)
 
     async def diff(self, name: str) -> dict[str, Any]:
         data = await self._client._arequest("GET", _branch_path(name, "/diff"))
