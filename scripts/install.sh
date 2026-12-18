@@ -172,6 +172,16 @@ INIT_CREDENTIAL_OPTION=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    -v|--version|-d|--dir|--tool|--api-url|--token)
+        case "${2-}" in
+          ''|-v|--version|-d|--dir|-y|--yes|-n|--dry-run|--no-telemetry|--tool|--api-url|--token|-h|--help)
+            error "$1 requires a value. Run install.sh --help for usage."
+            exit 1
+            ;;
+        esac
+      ;;
+  esac
+  case "$1" in
     -v|--version)      VERSION="$2"; shift 2 ;;
     -d|--dir)          INSTALL_DIR="$2"; shift 2 ;;
     -y|--yes)          FORCE=true; shift ;;
