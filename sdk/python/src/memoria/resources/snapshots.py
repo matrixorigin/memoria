@@ -42,6 +42,17 @@ def _parse_created_snapshot(data: Any) -> Snapshot:
     return Snapshot.from_dict(data)
 
 
+def _check_rollback_response(data: Any, name: str) -> None:
+    # Preserve legacy acknowledgements. The transport maps 204, empty bodies
+    # and JSON null to None. A named receipt must confirm this exact snapshot.
+    if data is None or data == {"status": "ok"}:
+        return
+    if data != {"result": f"Rolled back to snapshot '{name}'"}:
+        raise MemoriaResponseError(
+            "Invalid snapshot rollback response; verify state before retrying"
+        )
+
+
 def _snapshot_page_params(limit: int, offset: int) -> dict[str, int]:
     for name, value in (("limit", limit), ("offset", offset)):
         if isinstance(value, bool) or not isinstance(value, int) or not -2**63 <= value < 2**63:
@@ -109,7 +120,8 @@ class SnapshotsResource:
         return _parse_snapshot_list(data)
 
     def rollback(self, name: str) -> None:
-        self._client._request("POST", _snapshot_path(name, "/rollback"), json={})
+        data = self._client._request("POST", _snapshot_path(name, "/rollback"), json={})
+        _check_rollback_response(data, name)
 
     def delete(
         self,
@@ -179,7 +191,8 @@ class AsyncSnapshotsResource:
         return _parse_snapshot_list(data)
 
     async def rollback(self, name: str) -> None:
-        await self._client._arequest("POST", _snapshot_path(name, "/rollback"), json={})
+        data = await self._client._arequest("POST", _snapshot_path(name, "/rollback"), json={})
+        _check_rollback_response(data, name)
 
     async def delete(
         self,
