@@ -279,9 +279,12 @@ the plugin cannot change the host wrapper and does not promise injection immunit
 
 ### Explicit writes and automatic capture
 
-When the completed turn includes successful `memoria_store` or `memoria_update`
-tool results, capture forwards only their memory IDs as `exclude_memory_ids` to
-`POST /v1/observe/deduplicated`. Tool output text is not uploaded. The server
+When the completed turn includes successful `memoria_store`, `memoria_update` or
+`memoria_forget` results for the current subject, capture forwards their memory
+IDs as `exclude_memory_ids` to `POST /v1/observe/deduplicated`. The forget
+receipt keeps `deleted` and includes `subject_id` so a deletion request mentioning
+the old fact can exclude it while other new facts remain eligible for capture.
+Tool output text is not uploaded. The server
 resolves those IDs within the authenticated account, branch and subject, and tells
 the extraction LLM to omit already-saved facts, including translations and
 paraphrases, while retaining other new facts from the same turn. Exact repeated

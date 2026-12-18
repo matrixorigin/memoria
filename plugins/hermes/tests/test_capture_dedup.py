@@ -27,6 +27,63 @@ def write_messages(subject, *, tool="memoria_store", success=True, memory_id="a"
     ]
 
 
+@pytest.mark.parametrize("persisted", [False, True])
+def test_successful_forget_excludes_deleted_id_from_same_turn_capture(factory, persisted):
+    from agent.memory_manager import MemoryManager
+    from tools.tool_result_storage import maybe_persist_tool_result
+
+    make, server = factory
+    p = make(auto_capture=True)
+    manager = MemoryManager(external_prefetch_timeout=1)
+    manager.add_provider(p)
+    try:
+        saved = call(p, "store", content="User likes rainy days")["result"]
+        args = {"memory_id": saved["memory_id"]}
+        raw = manager.handle_tool_call("memoria_forget", args)
+        assert json.loads(raw)["result"]["deleted"] == saved["memory_id"]
+        assert saved["memory_id"] not in server.memories
+        messages = write_messages(p._subject, tool="memoria_forget")
+        messages[0]["content"] = "Forget that I like rainy days. I now drink black coffee."
+        messages[1]["tool_calls"][0]["function"]["arguments"] = json.dumps(args)
+        messages[2]["content"] = (
+            maybe_persist_tool_result(raw, "memoria_forget", "save-1", threshold=0)
+            if persisted
+            else raw
+        )
+        messages[-1]["content"] = "I removed that preference."
+        manager.sync_all(
+            messages[0]["content"], messages[-1]["content"], session_id="s", messages=messages
+        )
+        assert manager.flush_pending(timeout=5)
+        eventually(lambda: p._outbox.counts(p._binding) == {"done": 1})
+        observes = [(path, body) for _, path, body, _ in server.calls if "/observe" in path]
+        assert len(observes) == 1
+        path, payload = observes[0]
+        assert (path, payload.get("exclude_memory_ids")) == (
+            "/v1/observe/deduplicated",
+            [saved["memory_id"]],
+        )
+        assert payload["messages"] == [messages[0], messages[-1]]
+    finally:
+        manager.shutdown_all()
+
+
+def test_forget_exclusion_requires_a_matching_current_turn_scoped_receipt():
+    messages = write_messages("subject", tool="memoria_forget")
+    receipt = {"success": True, "result": {"deleted": "old", "subject_id": "subject"}}
+    messages[2]["content"] = json.dumps(receipt)
+    assert plugin._turn_saved_ids(messages, "other") == []
+    assert plugin._turn_saved_ids(messages + [{"role": "user"}], "subject") == []
+    messages[2]["content"] = json.dumps({**receipt, "success": False})
+    assert plugin._turn_saved_ids(messages, "subject") == []
+    messages[2]["content"] = json.dumps(receipt)
+    messages[1]["tool_calls"][0]["function"]["name"] = "memoria_store"
+    assert plugin._turn_saved_ids(messages, "subject") == []
+    messages[1]["tool_calls"][0]["function"]["name"] = "memoria_forget"
+    messages[2]["tool_call_id"] = "other"
+    assert plugin._turn_saved_ids(messages, "subject") == []
+
+
 def test_successful_store_excludes_only_saved_ids_and_preserves_whole_turn(factory):
     make, server = factory
     p = make(auto_capture=True)
