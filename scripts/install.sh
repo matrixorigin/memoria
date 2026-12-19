@@ -9,7 +9,7 @@
 #
 # Options:
 #   -v, --version TAG      Version to install (default: latest release)
-#   -d, --dir DIR          Install directory (default: /usr/local/bin, sudo if needed)
+#   -d, --dir DIR          Install directory (default: existing standalone install or /usr/local/bin)
 #   -y, --yes              Skip confirmation prompt
 #   -n, --dry-run          Print download URL and exit
 #   --no-telemetry         Disable anonymous install telemetry
@@ -183,7 +183,7 @@ while [ $# -gt 0 ]; do
     -h|--help)
       printf "Usage: install.sh [options]\n\n"
       printf "  -v, --version TAG      Version to install (default: latest)\n"
-      printf "  -d, --dir DIR          Install directory (default: /usr/local/bin)\n"
+      printf "  -d, --dir DIR          Install directory (default: existing standalone install or /usr/local/bin)\n"
       printf "  -y, --yes              Skip confirmation prompt\n"
       printf "  -n, --dry-run          Print download URL and exit\n"
       printf "  --no-telemetry         Disable anonymous install telemetry\n"
@@ -269,6 +269,13 @@ if [ -f "$existing_binary" ] && [ -x "$existing_binary" ] &&
       INSTALL_DIR="$(dirname "$existing_binary")"
     else
       info "memoria v${INSTALLED_VERSION} installed, upgrading to v${TARGET_VERSION}"
+      # Upgrade the standalone executable found on PATH, just as the matching
+      # version is reused above. Otherwise an older custom-bin installation
+      # can continue to shadow the newly installed /usr/local/bin executable.
+      # Leave symlink-managed installations on the existing destination policy.
+      if [ ! -L "$existing_binary" ]; then
+        INSTALL_DIR="$(dirname "$existing_binary")"
+      fi
     fi
   fi
 fi
