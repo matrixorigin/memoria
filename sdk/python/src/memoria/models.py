@@ -457,4 +457,7 @@ class ObserveResult:
             )
         if any(not isinstance(memory, dict) for memory in memories):
             raise MemoriaResponseError("Invalid observe response: each memory must be an object")
-        return cls(memories=list(memories), warning=d.get("warning"))
+        warning = d.get("warning")
+        if warning is not None and not isinstance(warning, str):
+            raise MemoriaResponseError("Invalid observe response: warning must be a string or null")
+        return cls(memories=list(memories), warning=warning)
