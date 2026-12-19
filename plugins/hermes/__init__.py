@@ -46,6 +46,21 @@ def _direct_text(text: str) -> str:
     return text
 
 
+def _observe_path(payload: dict) -> str:
+    # Keep the exclusion-specific route and its pre-write failure markers.
+    if payload.get("exclude_memory_ids"):
+        return "/v1/observe/deduplicated"
+
+    # Recent extraction takes only the first 500 characters of each message.
+    # The complete endpoint counts UTF-8 bytes including role labels and newlines.
+    messages = payload["messages"]
+    if any(len(m["content"]) > 500 for m in messages):
+        size = sum(len(f"[{m['role']}]: {m['content']}\n".encode()) for m in messages)
+        if size <= 6000:
+            return "/v1/observe/complete"
+    return "/v1/observe"
+
+
 def _write_response(content):
     """Decode JSON or a complete compact receipt in the tested host's preview.
 
@@ -507,13 +522,7 @@ class MemoriaMemoryProvider(MemoryProvider):
                 completion = {"event": row["id"], "claim_token": row["claim_token"]}
                 try:
                     payload = json.loads(row["payload"])
-                    # Old servers must reject this route rather than silently ignoring
-                    # the exclusions and storing the same fact a second time.
-                    path = (
-                        "/v1/observe/deduplicated"
-                        if payload.get("exclude_memory_ids")
-                        else "/v1/observe"
-                    )
+                    path = _observe_path(payload)
                     result = self._writer.request("POST", path, json=payload)
                     # Marking the event done clears its only recoverable payload.
                     memories = result.get("memories") if isinstance(result, dict) else None
