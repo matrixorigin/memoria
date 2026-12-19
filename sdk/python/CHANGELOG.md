@@ -17,6 +17,11 @@
   falsy or empty body (`[]`, `false`, `null`, 204, zero-length 200) into an empty
   `ObserveResult`. These now raise `MemoriaResponseError`. An explicit `"memories": null` is read
   as an empty list.
+- Sync and async `observe_deduplicated` retain the original exclusion IDs across connection
+  retries. Provide 1–100 IDs of 1–200 ASCII letters, digits, underscores or hyphens each.
+  Invalid exclusions now raise `MemoriaValidationError` before dispatch. Callers catching
+  `MemoriaUnprocessableError` or `UnicodeEncodeError` for these inputs should update their
+  error handling.
 
 ### Changed
 - **Breaking (behavioral):** non-idempotent requests (POST/PATCH) are no longer retried on
