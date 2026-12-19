@@ -661,7 +661,11 @@ class MemoriaMemoryProvider(MemoryProvider):
                     raise ValueError("invalid_memory_id")
                 path = "/v1/memories/" + quote(memory_id, safe="")
                 record = self._read.request("GET", path, params={"branch": self._cfg.branch})
-                if not isinstance(record, dict) or record.get("subject_id") != self._subject:
+                if (
+                    not isinstance(record, dict)
+                    or record.get("subject_id") != self._subject
+                    or record.get("memory_id") != memory_id
+                ):
                     raise ValueError("memory_not_found_in_current_subject")
                 if tool_name == "memoria_update":
                     result = self._read.request(
