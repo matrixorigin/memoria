@@ -411,6 +411,17 @@ fi
 
 # ── PATH check ──────────────────────────────────────────────────────
 
+# A persistent PATH entry must keep working outside the installer's cwd.
+# Resolve only after installation, when a new target directory exists.
+case "$INSTALL_DIR" in
+  /*) ;;
+  *)
+    if absolute_dir=$(CDPATH= cd -P "./$INSTALL_DIR" && pwd -P); then
+      INSTALL_DIR="$absolute_dir"
+    fi
+    ;;
+esac
+
 if ! check_path "$INSTALL_DIR"; then
   print_path_hint "$INSTALL_DIR"
 elif [ -z "$INIT_TOOL" ]; then
