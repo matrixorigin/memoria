@@ -64,7 +64,7 @@ def _write_response(content):
 
 
 def _turn_saved_ids(messages, subject):
-    """Read successful memory writes from this turn, not earlier transcript history."""
+    """Collect this turn's confirmed writes and deletions for capture exclusions."""
     turn = []
     for message in messages or []:
         if not isinstance(message, dict):
@@ -72,7 +72,7 @@ def _turn_saved_ids(messages, subject):
         if message.get("role") == "user":
             turn = []
         turn.append(message)
-    writes, saved = set(), []
+    receipt_fields, saved = {}, []
     for message in turn:
         if message.get("role") == "assistant":
             calls = message.get("tool_calls")
@@ -83,12 +83,19 @@ def _turn_saved_ids(messages, subject):
                 if isinstance(function, dict) and function.get("name") in {
                     "memoria_store",
                     "memoria_update",
+                    "memoria_forget",
                 }:
                     call_id = call.get("id")
                     if isinstance(call_id, str):
-                        writes.add(call_id)
+                        receipt_fields[call_id] = (
+                            "deleted" if function["name"] == "memoria_forget" else "memory_id"
+                        )
         call_id = message.get("tool_call_id")
-        if message.get("role") != "tool" or not isinstance(call_id, str) or call_id not in writes:
+        if (
+            message.get("role") != "tool"
+            or not isinstance(call_id, str)
+            or call_id not in receipt_fields
+        ):
             continue
         try:
             response = _write_response(message.get("content", ""))
@@ -99,7 +106,7 @@ def _turn_saved_ids(messages, subject):
         result = response.get("result")
         if not isinstance(result, dict) or result.get("subject_id") != subject:
             continue
-        memory_id = result.get("memory_id")
+        memory_id = result.get(receipt_fields[call_id])
         if (
             isinstance(memory_id, str)
             and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", memory_id)
@@ -617,7 +624,7 @@ class MemoriaMemoryProvider(MemoryProvider):
                     )
                 elif tool_name == "memoria_forget":
                     self._read.request("DELETE", path, params={"branch": self._cfg.branch})
-                    result = {"deleted": memory_id}
+                    result = {"deleted": memory_id, "subject_id": self._subject}
                 else:
                     if self._cfg.branch != "main":
                         raise ValueError("feedback_requires_main_branch")
