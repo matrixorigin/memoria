@@ -155,7 +155,7 @@ describe("Group 2: Memory Context Injection", () => {
         mem({ memory_type: "semantic", content: "Short" }),
         mem({ memory_type: "profile", content: "x".repeat(200) }),
       ], 50);
-      expect(result).toContain("1. [semantic] Short");
+      expect(result).toContain('1. [semantic] memoryId="test-id" Short');
       expect(result).toContain("2. [profile]");
       // Second item should be truncated
       const lines = result.split("\n");
