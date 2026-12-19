@@ -375,7 +375,17 @@ def _validate_purge_selectors(
     topic: str | None,
     session_id: str | None,
     memory_types: list[str] | None,
+    branch: str | None,
 ) -> None:
+    # The API trims these selectors and resolves a blank branch to the active
+    # one. Never let that redirect a purge to a different set of memories.
+    for field, value in (("branch", branch), ("topic", topic), ("session_id", session_id)):
+        if value is not None and (
+            not isinstance(value, str) or not value or value != value.strip()
+        ):
+            raise MemoriaValidationError(
+                f"purge: {field} must be a non-empty string without surrounding whitespace"
+            )
     if memory_ids is None and topic is None and session_id is None:
         raise MemoriaValidationError(
             "purge: must specify at least one of memory_ids, topic, or session_id"
@@ -722,7 +732,8 @@ class MemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> PurgeResult:
-        _validate_purge_selectors(memory_ids, topic, session_id, memory_types)
+        """Purge an exact scope. Omit branch to use the active branch."""
+        _validate_purge_selectors(memory_ids, topic, session_id, memory_types, branch)
         body = _strip_none(
             {
                 "memory_ids": memory_ids,
@@ -1049,7 +1060,8 @@ class AsyncMemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> PurgeResult:
-        _validate_purge_selectors(memory_ids, topic, session_id, memory_types)
+        """Purge an exact scope. Omit branch to use the active branch."""
+        _validate_purge_selectors(memory_ids, topic, session_id, memory_types, branch)
         body = _strip_none(
             {
                 "memory_ids": memory_ids,
