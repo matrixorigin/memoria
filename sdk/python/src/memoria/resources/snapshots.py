@@ -54,11 +54,22 @@ def _parse_created_snapshot(data: Any) -> Snapshot:
     return Snapshot.from_dict(data)
 
 
-def _snapshot_page_params(limit: int, offset: int) -> dict[str, int]:
+def _snapshot_list_params(
+    limit: int, offset: int, include_safety: bool | None, resolve_memory_counts: bool | None
+) -> dict[str, int | bool]:
     for name, value in (("limit", limit), ("offset", offset)):
         if isinstance(value, bool) or not isinstance(value, int) or not -2**63 <= value < 2**63:
             raise MemoriaValidationError(f"snapshot list: {name} must be a signed 64-bit integer")
-    return {"limit": limit, "offset": offset}
+    params: dict[str, int | bool] = {"limit": limit, "offset": offset}
+    for name, flag in (
+        ("include_safety", include_safety),
+        ("resolve_memory_counts", resolve_memory_counts),
+    ):
+        if flag is not None:
+            if not isinstance(flag, bool):
+                raise MemoriaValidationError(f"snapshot list: {name} must be a boolean")
+            params[name] = flag
+    return params
 
 
 def _parse_snapshot_list(data: Any) -> builtins.list[Snapshot]:
@@ -112,11 +123,7 @@ class SnapshotsResource:
         resolve_memory_counts: bool | None = None,
     ) -> list[Snapshot]:
         """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
-        params = _strip_none({
-            **_snapshot_page_params(limit, offset),
-            "include_safety": include_safety,
-            "resolve_memory_counts": resolve_memory_counts,
-        })
+        params = _snapshot_list_params(limit, offset, include_safety, resolve_memory_counts)
         data = self._client._request("GET", "/v1/snapshots", params=params)
         return _parse_snapshot_list(data)
 
@@ -183,11 +190,7 @@ class AsyncSnapshotsResource:
         resolve_memory_counts: bool | None = None,
     ) -> list[Snapshot]:
         """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
-        params = _strip_none({
-            **_snapshot_page_params(limit, offset),
-            "include_safety": include_safety,
-            "resolve_memory_counts": resolve_memory_counts,
-        })
+        params = _snapshot_list_params(limit, offset, include_safety, resolve_memory_counts)
         data = await self._client._arequest("GET", "/v1/snapshots", params=params)
         return _parse_snapshot_list(data)
 
