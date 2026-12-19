@@ -57,6 +57,24 @@ def test_profiles_isolate_recall_and_id_mutations(factory, tmp_path):
         assert not call(b, tool, memory_id=saved["memory_id"], **args)["success"]
 
 
+@pytest.mark.parametrize("identity", [{}, {"memory_id": "Mem_1"}], ids=["missing", "different"])
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [("update", {"new_content": "new"}), ("forget", {}), ("feedback", {"signal": "useful"})],
+)
+def test_mutations_require_exact_target_id(factory, identity, tool, args):
+    make, server = factory
+    p = make()
+    server.memories["mem_1"] = {"subject_id": p._subject, "content": "old", **identity}
+
+    response = call(p, tool, memory_id="mem_1", **args)
+
+    assert [(method, path) for method, path, _, _ in server.calls] == [
+        ("GET", "/v1/memories/mem_1")
+    ]
+    assert response == {"success": False, "error": "memory_not_found_in_current_subject"}
+
+
 @pytest.mark.parametrize(
     "args", [{"subject_id": "other", "query": "q"}, {"query": "q", "top_k": True}, {"query": ""}]
 )
