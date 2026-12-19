@@ -52,26 +52,36 @@ Ask: "Do you have an OpenAI-compatible embedding endpoint?"
 
 The `memoria` binary is required for all modes — it serves as the MCP bridge between the AI tool and the Memoria server.
 
-One-line install (recommended):
+Download the installer to a file first, then review and run that same file.
+Run each step separately, in a directory you control. If the download fails
+or the script is not what you expect, stop before running it.
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/matrixorigin/Memoria/main/scripts/install.sh | bash
+curl -fsSL -o memoria-install.sh https://raw.githubusercontent.com/matrixorigin/Memoria/main/scripts/install.sh
 ```
 
-Or download manually from [GitHub Releases](https://github.com/matrixorigin/Memoria/releases).
-
-Platform-specific manual install:
+```bash
+less memoria-install.sh
+```
 
 ```bash
-# Linux x86_64
-curl -LO https://github.com/matrixorigin/Memoria/releases/latest/download/memoria-x86_64-unknown-linux-musl.tar.gz
-tar xzf memoria-x86_64-unknown-linux-musl.tar.gz && sudo mv memoria /usr/local/bin/
+sh memoria-install.sh
+```
 
-# macOS Apple Silicon
-curl -LO https://github.com/matrixorigin/Memoria/releases/latest/download/memoria-aarch64-apple-darwin.tar.gz
-tar xzf memoria-aarch64-apple-darwin.tar.gz && sudo mv memoria /usr/local/bin/
+To pin the binary release, pass `--version <release-tag>` to the reviewed
+installer. This does not pin the installer script itself, which the command
+above downloads from `main`.
 
-# From source (required for local embedding)
+For a manual install, download the archive for your platform and
+`SHA256SUMS.txt` from the same tagged [GitHub release](https://github.com/matrixorigin/Memoria/releases).
+Verify the archive against the listed SHA-256 before extracting it.
+
+- Linux x86_64: `memoria-x86_64-unknown-linux-musl.tar.gz`
+- macOS Apple Silicon: `memoria-aarch64-apple-darwin.tar.gz`
+
+Or build from source (required for local embeddings):
+
+```bash
 cd Memoria/memoria && cargo build --release -p memoria-cli
 # With local embedding: cargo build --release -p memoria-cli --features local-embedding
 sudo cp target/release/memoria /usr/local/bin/
