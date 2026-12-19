@@ -1,4 +1,6 @@
 import json
+from email.utils import formatdate
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -295,6 +297,59 @@ def test_extraction_failure_is_pending_and_recovers_automatically(factory):
     eventually(lambda: p._outbox.counts(p._binding) == {"done": 1})
     assert len(server.calls) == 2
     assert server.calls[0][2] == server.calls[1][2]
+
+
+@pytest.mark.parametrize(
+    "retry_after, delay",
+    [
+        ("120", 120),
+        (formatdate(1_700_000_120, usegmt=True), 120),
+        ("999999", 86400),
+        ("bad date", 1),
+        ("0", 1),
+    ],
+)
+def test_extraction_retry_after_is_persisted(factory, monkeypatch, retry_after, delay):
+    # Freeze the adapter and outbox clocks without changing the host or HTTPX clock.
+    now = 1_700_000_000
+    clock = SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr("memoria_hermes.client.time", clock)
+    monkeypatch.setattr("memoria_hermes.outbox.time", clock)
+    make, server = factory
+    server.observe_handler = lambda request, body: httpx.Response(
+        503,
+        headers={
+            "X-Memoria-Observe-Deduplicated": "1",
+            "X-Memoria-Observe-Error": "extraction_unavailable",
+            "Retry-After": retry_after,
+        },
+    )
+    p = make(auto_capture=True)
+    messages = write_messages(p._subject)
+    p.sync_turn(messages[0]["content"], "saved", messages=messages)
+
+    def scheduled():
+        with p._outbox.db() as db:
+            return db.execute(
+                "SELECT next_attempt_at FROM events "
+                "WHERE state='pending' AND error='observe_extraction_unavailable'"
+            ).fetchone()
+
+    eventually(scheduled)
+    assert scheduled()[0] == now + delay
+    assert len(server.calls) == 1
+
+
+def test_retry_after_alone_does_not_replay_an_uncertain_write(factory):
+    make, server = factory
+    server.observe_handler = lambda request, body: httpx.Response(
+        503, headers={"Retry-After": "120"}
+    )
+    p = make(auto_capture=True)
+    messages = write_messages(p._subject)
+    p.sync_turn(messages[0]["content"], "saved", messages=messages)
+    eventually(lambda: p._outbox.counts(p._binding) == {"uncertain": 1})
+    assert len(server.calls) == 1
 
 
 def test_next_turn_without_explicit_write_uses_existing_observe(factory):
