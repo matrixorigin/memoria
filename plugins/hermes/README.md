@@ -369,6 +369,15 @@ Inspect the queue (prints IDs/status, never captured text):
 python3 ~/.hermes/plugins/memoria/diagnostics.py --home ~/.hermes
 ```
 
+Each page lists up to 100 unfinished events across all bindings. When the output
+includes `next_after`, pass its value to the next read to see later events.
+The queue counts still cover all events. This works even if the last event on
+the previous page has since completed or been discarded.
+
+```sh
+python3 ~/.hermes/plugins/memoria/diagnostics.py --home ~/.hermes --after <EVENT_ID>
+```
+
 After inspecting the Cloud memory store, explicitly requeue an event or discard it:
 
 ```sh
