@@ -3,6 +3,11 @@
 ## [Unreleased]
 
 ### Fixed
+- Sync and async `memories.store_batch` now raise `MemoriaValidationError` before sending
+  a batch if any item sets `idempotency_key`, `observed_at` or `initial_confidence` to a
+  non-null value. These fields require `memories.store`. Callers that caught an HTTP 422
+  (`MemoriaUnprocessableError`) or a JSON encoding error for these fields should handle
+  the local validation error instead.
 - A 2xx response with an empty body (204, zero-length 200, or JSON `null`) from an endpoint that
   returns a JSON object no longer leaks `AttributeError: 'NoneType' object has no attribute 'get'`.
   `profile.me`, `memories.purge/correct/retrieve/search`, `snapshots.create`, `branches.apply`,
