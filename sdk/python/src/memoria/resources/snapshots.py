@@ -32,6 +32,18 @@ def _validate_delete_prefix(prefix: str | None) -> None:
         raise MemoriaValidationError("delete: prefix must not be empty")
 
 
+def _validate_delete_names(name: str | None, names: list[str] | None) -> None:
+    # Both DELETE and bulk POST reach a server selector that trims each
+    # name. Never let padding silently redirect a delete to another name.
+    targets = [name] if name is not None else names
+    if isinstance(targets, list):
+        for target in targets:
+            if isinstance(target, str) and (not target or target != target.strip()):
+                raise MemoriaValidationError(
+                    "delete: snapshot names must be non-empty without surrounding whitespace"
+                )
+
+
 def _parse_created_snapshot(data: Any) -> Snapshot:
     if isinstance(data, dict):
         name = data.get("name")
@@ -144,6 +156,7 @@ class SnapshotsResource:
             raise MemoriaValidationError(
                 "delete: name, names, prefix, older_than are mutually exclusive"
             )
+        _validate_delete_names(name, names)
         if name is not None:
             # A retry after a lost response could delete a replacement snapshot.
             self._client._request("DELETE", _snapshot_path(name), idempotent=False)
@@ -207,6 +220,7 @@ class AsyncSnapshotsResource:
             raise MemoriaValidationError(
                 "delete: name, names, prefix, older_than are mutually exclusive"
             )
+        _validate_delete_names(name, names)
         if name is not None:
             # A retry after a lost response could delete a replacement snapshot.
             await self._client._arequest("DELETE", _snapshot_path(name), idempotent=False)
