@@ -37,6 +37,8 @@ def assert_branch_request(
         assert dict(request.url.params) == {"limit": "2"}
     else:
         assert not request.url.query
+    if suffix == b"/checkout":
+        return httpx.Response(200, json={"status": "ok"})
     if suffix == b"/apply":
         # Keep the path-encoding fixture faithful to the API's required receipt.
         return httpx.Response(
