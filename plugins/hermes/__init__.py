@@ -491,7 +491,14 @@ class MemoriaMemoryProvider(MemoryProvider):
                         else "/v1/observe"
                     )
                     result = self._writer.request("POST", path, json=payload)
-                    if not isinstance(result, dict) or not isinstance(result.get("memories"), list):
+                    # Marking the event done clears its only recoverable payload.
+                    memories = result.get("memories") if isinstance(result, dict) else None
+                    if not isinstance(memories, list) or any(
+                        not isinstance(item, dict)
+                        or not isinstance(item.get("memory_id"), str)
+                        or not item["memory_id"].strip()
+                        for item in memories
+                    ):
                         raise APIError("invalid_observe_response", uncertain=True)
                     warning = "observe_raw_fallback" if result.get("warning") else ""
                     completion.update(state="done", error=warning)
