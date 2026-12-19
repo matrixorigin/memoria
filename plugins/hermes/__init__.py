@@ -166,8 +166,18 @@ def _search_json(rows: list) -> str:
     return encode(reduced, truncated=True)
 
 
-def _profile_json(page: dict) -> str:
+def _profile_json(page: dict, *, request_cursor: str | None = None) -> str:
     """Keep a usable page and cursor when metadata/content exceeds the tool budget."""
+
+    def check_cursor(cursor):
+        if cursor is not None and (
+            not isinstance(cursor, str)
+            or not re.fullmatch(r"[A-Fa-f0-9]{32}", cursor)
+            or cursor == request_cursor
+        ):
+            raise APIError("invalid_response")
+
+    check_cursor(page["next_cursor"])
     if any(
         not isinstance(row.get("memory_id"), str)
         or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", row["memory_id"])
@@ -184,6 +194,10 @@ def _profile_json(page: dict) -> str:
     for row in page["items"]:
         candidate = {"items": items + [row], "next_cursor": row["memory_id"], "truncated": True}
         if len(encode(candidate)) > 30000:
+            # A split page resumes after the last retained row, even if only
+            # an excerpt of the first row fits. Not every ID is a valid cursor.
+            if len(page["items"]) > 1:
+                check_cursor((items[-1] if items else row)["memory_id"])
             if not items:
                 # Preserve this record's identity and a clearly marked content excerpt.
                 slim = {
@@ -575,11 +589,6 @@ class MemoriaMemoryProvider(MemoryProvider):
                 ):
                     raise APIError("subject_scope_mismatch")
                 result = {"items": result, "next_cursor": page.get("next_cursor")}
-                if result["next_cursor"] is not None and (
-                    not isinstance(result["next_cursor"], str)
-                    or not re.fullmatch(r"[A-Fa-f0-9]{32}", result["next_cursor"])
-                ):
-                    raise APIError("invalid_response")
             elif tool_name == "memoria_store":
                 result = self._read.request(
                     "POST",
@@ -624,7 +633,7 @@ class MemoriaMemoryProvider(MemoryProvider):
             if write:
                 self._invalidate_cache()
             if tool_name == "memoria_profile":
-                return _profile_json(result)
+                return _profile_json(result, request_cursor=args.get("cursor"))
             if tool_name == "memoria_search":
                 return _search_json(result)
             if tool_name in {"memoria_store", "memoria_update"}:
