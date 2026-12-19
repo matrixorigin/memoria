@@ -227,6 +227,24 @@ class _HttpTransport:
     def _url(self, path: str) -> str:
         return self._base_url + path
 
+    def _build_request(
+        self,
+        client: httpx.Client | httpx.AsyncClient,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None,
+        payload: Any,
+    ) -> httpx.Request:
+        # Encode once before backoff can let caller-owned lists or metadata change.
+        # The SDK only sends buffered JSON or empty bodies, both replayable.
+        return client.build_request(
+            method,
+            self._url(path),
+            params={k: v for k, v in (params or {}).items() if v is not None},
+            json=payload,
+            timeout=self._timeout,
+        )
+
     # ------------------------------------------------------------------
     # Sync transport
     # ------------------------------------------------------------------
@@ -250,17 +268,12 @@ class _HttpTransport:
           - ConnectError/ConnectTimeout/PoolTimeout: retried within the configured
             budget even for writes; the request has not been sent
         """
-        url = self._url(path)
+        client: httpx.Client = self._http  # type: ignore[attr-defined]
+        request = self._build_request(client, method, path, params, json)
         last_exc: Exception | None = None
         for attempt in range(self._max_retries + 1):
             try:
-                resp = self._http.request(  # type: ignore[attr-defined]
-                    method,
-                    url,
-                    params={k: v for k, v in (params or {}).items() if v is not None},
-                    json=json,
-                    timeout=self._timeout,
-                )
+                resp = client.send(request)
             # DecodingError is outside TransportError: corrupt compressed response
             # bytes fail while HTTPX reads the body. The request may have committed,
             # so preserve the same idempotency/unsafe-write retry boundary.
@@ -329,17 +342,12 @@ class _HttpTransport:
         """
         import asyncio
 
-        url = self._url(path)
+        client: httpx.AsyncClient = self._ahttp  # type: ignore[attr-defined]
+        request = self._build_request(client, method, path, params, json)
         last_exc: Exception | None = None
         for attempt in range(self._max_retries + 1):
             try:
-                resp = await self._ahttp.request(  # type: ignore[attr-defined]
-                    method,
-                    url,
-                    params={k: v for k, v in (params or {}).items() if v is not None},
-                    json=json,
-                    timeout=self._timeout,
-                )
+                resp = await client.send(request)
             # See the sync path for compressed response decoding and replay safety.
             except (httpx.TransportError, httpx.DecodingError) as exc:
                 last_exc = exc
