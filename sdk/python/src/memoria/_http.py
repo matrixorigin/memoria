@@ -143,6 +143,16 @@ def _has_json_media_type(resp: httpx.Response) -> bool:
     return subtype == "json" or subtype.endswith("+json")
 
 
+def _is_empty_success(resp: httpx.Response, reject_empty_json: bool) -> bool:
+    if resp.status_code == 204:
+        return True
+    if resp.content:
+        return False
+    # Opted-in resources must distinguish a truncated JSON document from
+    # an intentional no-content response. Use the existing decoder and retries.
+    return not (reject_empty_json and resp.status_code == 200 and _has_json_media_type(resp))
+
+
 def _map_error(resp: httpx.Response) -> MemoriaAPIError:
     """Convert an error HTTP response to the appropriate exception subclass."""
     try:
@@ -252,6 +262,7 @@ class _HttpTransport:
         params: dict[str, Any] | None = None,
         json: Any = None,
         idempotent: bool | None = None,
+        reject_empty_json: bool = False,
     ) -> Any:
         """Execute a synchronous HTTP request with retry logic.
 
@@ -287,7 +298,7 @@ class _HttpTransport:
                 raise MemoriaConnectionError(str(exc)) from exc
 
             if resp.is_success:
-                if resp.status_code == 204 or not resp.content:
+                if _is_empty_success(resp, reject_empty_json):
                     return None
                 if _has_json_media_type(resp):
                     try:
@@ -335,6 +346,7 @@ class _HttpTransport:
         params: dict[str, Any] | None = None,
         json: Any = None,
         idempotent: bool | None = None,
+        reject_empty_json: bool = False,
     ) -> Any:
         """Execute an asynchronous HTTP request with retry logic.
 
@@ -362,7 +374,7 @@ class _HttpTransport:
                 raise MemoriaConnectionError(str(exc)) from exc
 
             if resp.is_success:
-                if resp.status_code == 204 or not resp.content:
+                if _is_empty_success(resp, reject_empty_json):
                     return None
                 if _has_json_media_type(resp):
                     try:

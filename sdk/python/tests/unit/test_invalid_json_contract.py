@@ -6,7 +6,13 @@ import json
 import httpx
 import pytest
 
-from memoria import AsyncMemoriaClient, MemoriaClient, MemoriaConnectionError, _http
+from memoria import (
+    AsyncMemoriaClient,
+    MemoriaClient,
+    MemoriaConnectionError,
+    MemoriaResponseError,
+    _http,
+)
 
 
 @pytest.fixture(params=["sync", "async"])
@@ -19,9 +25,9 @@ def invoke(request, monkeypatch):
 
     monkeypatch.setattr(asyncio, "sleep", sleep)
 
-    def call(handler, *, operation="list", retries=2, unsafe=False):
+    def call(handler, *, resource="memories", operation="list", retries=2, unsafe=False):
         options = dict(max_retries=retries, retry_unsafe_writes=unsafe)
-        arguments = {} if operation == "list" else {"content": "synthetic memory"}
+        arguments = {} if operation in ("list", "me") else {"content": "synthetic memory"}
         if operation == "correct":
             arguments = {"id": "original", "new_content": "synthetic memory"}
         if request.param == "sync":
@@ -30,7 +36,7 @@ def invoke(request, monkeypatch):
                 client._http = httpx.Client(
                     transport=httpx.MockTransport(handler), headers=client._headers
                 )
-                return getattr(client.memories, operation)(**arguments)
+                return getattr(getattr(client, resource), operation)(**arguments)
 
         async def run():
             async with AsyncMemoriaClient(
@@ -40,11 +46,79 @@ def invoke(request, monkeypatch):
                 client._ahttp = httpx.AsyncClient(
                     transport=httpx.MockTransport(handler), headers=client._headers
                 )
-                return await getattr(client.memories, operation)(**arguments)
+                return await getattr(getattr(client, resource), operation)(**arguments)
 
         return asyncio.run(run())
 
     return call, delays
+
+
+def test_branch_list_recovers_from_zero_byte_json(invoke):
+    call, delays = invoke
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(200, headers={"Content-Type": "application/json"})
+        return httpx.Response(200, json={"branches": [{"name": "main"}]})
+
+    records = call(handle, resource="branches")
+    assert [record.name for record in records] == ["main"]
+    assert len(requests) == 2
+    assert requests[0].method == requests[1].method == "GET"
+    assert requests[0].url == requests[1].url
+    assert delays == [0.5]
+
+
+@pytest.mark.parametrize("retries", [0, 2])
+def test_branch_list_zero_byte_json_respects_retry_budget(invoke, retries):
+    call, delays = invoke
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(200, headers={"Content-Type": "Application/Problem+JSON"})
+
+    with pytest.raises(MemoriaConnectionError, match="Invalid JSON") as caught:
+        call(handle, resource="branches", retries=retries)
+    assert isinstance(caught.value.__cause__, json.JSONDecodeError)
+    assert len(requests) == retries + 1
+    assert delays == [0.5, 1.0][:retries]
+
+
+@pytest.mark.parametrize(
+    "status,media_type,body",
+    [
+        (204, "application/json", b""),
+        (205, "application/json", b""),
+        (200, "application/json", b"null"),
+        (200, "text/plain", b""),
+    ],
+)
+def test_branch_list_preserves_empty_responses(invoke, status, media_type, body):
+    call, delays = invoke
+
+    def handle(request):
+        return httpx.Response(status, headers={"Content-Type": media_type}, content=body)
+
+    assert call(handle, resource="branches") == []
+    assert delays == []
+
+
+@pytest.mark.parametrize("resource,operation", [("profile", "me"), ("memories", "correct")])
+def test_other_resources_keep_zero_byte_response_validation(invoke, resource, operation):
+    call, delays = invoke
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(200, headers={"Content-Type": "application/json"})
+
+    with pytest.raises(MemoriaResponseError):
+        call(handle, resource=resource, operation=operation)
+    assert len(requests) == 1
+    assert delays == []
 
 
 def invalid_json_response(content_type="application/json"):
