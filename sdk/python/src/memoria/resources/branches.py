@@ -6,11 +6,37 @@ import builtins
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from ..exceptions import MemoriaConnectionError, MemoriaResponseError
+from ..exceptions import MemoriaConnectionError, MemoriaResponseError, MemoriaValidationError
 from ..models import ApplyResult, Branch, _require_object
 
 if TYPE_CHECKING:
     from .._http import _HttpTransport
+
+
+_PICK_SELECTOR_FIELDS = {
+    "key_list": {"type", "keys"},
+    "snapshot_range": {"type", "from_snapshot", "to_snapshot"},
+    "retrieve": {"type", "query", "top_k", "min_score"},
+}
+
+
+def _pick_selector(selector: dict[str, Any]) -> dict[str, Any]:
+    # The API ignores unknown selector fields. A nested dry_run would turn a
+    # preview into a write, and a misplaced limit would leave top_k at five.
+    if not isinstance(selector, dict):
+        raise MemoriaValidationError("pick: selector must be an object")
+    fields = selector.copy()
+    kind = fields.get("type")
+    if not isinstance(kind, str) or kind not in _PICK_SELECTOR_FIELDS:
+        raise MemoriaValidationError(
+            "pick: selector type must be key_list, snapshot_range or retrieve"
+        )
+    if "dry_run" in fields:
+        raise MemoriaValidationError("pick: pass dry_run as a separate argument outside selector")
+    if not fields.keys() <= _PICK_SELECTOR_FIELDS[kind]:
+        allowed = ", ".join(sorted(_PICK_SELECTOR_FIELDS[kind]))
+        raise MemoriaValidationError(f"pick: {kind} selector only accepts {allowed}")
+    return fields
 
 
 def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
@@ -123,7 +149,7 @@ class BranchesResource:
     ) -> dict[str, Any]:
         body = _strip_none(
             {
-                "selector": selector,
+                "selector": _pick_selector(selector),
                 "strategy": strategy,
                 "target": target,
                 "dry_run": dry_run,
@@ -208,7 +234,7 @@ class AsyncBranchesResource:
     ) -> dict[str, Any]:
         body = _strip_none(
             {
-                "selector": selector,
+                "selector": _pick_selector(selector),
                 "strategy": strategy,
                 "target": target,
                 "dry_run": dry_run,
@@ -220,4 +246,3 @@ class AsyncBranchesResource:
             ),
             "branch pick",
         )
-
