@@ -225,3 +225,27 @@ def test_reflect_retries_only_candidate_reads(invoke, mode, fault, error_type):
             call(handler, "reflect", kwargs, resource="governance")
         assert len(requests) == 1
         assert delays == []
+
+@pytest.mark.parametrize(
+    "operation,path", [("run", "/v1/governance"), ("consolidate", "/v1/consolidate")]
+)
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize(
+    "fault,error_type", [(503, MemoriaServerError), (httpx.ReadTimeout, MemoriaConnectionError)]
+)
+def test_governance_mutations_are_not_replayed(invoke, operation, path, force, fault, error_type):
+    call, delays = invoke
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return fail(request, fault)
+
+    with pytest.raises(error_type):
+        call(handler, operation, {"force": force}, resource="governance")
+
+    assert len(requests) == 1
+    assert requests[0].method == "POST"
+    assert requests[0].url.path == path
+    assert json.loads(requests[0].content) == ({"force": True} if force else {})
+    assert delays == []
