@@ -28,8 +28,16 @@ def main(argv=None):
         columns = {r["name"] for r in db.execute("PRAGMA table_info(events)")}
         with db:
             if args.retry or args.discard:
+                if __package__:
+                    from .outbox import expire_inflight
+                else:  # Standalone diagnostics.py without a Hermes installation.
+                    from outbox import expire_inflight
+
                 db.execute("BEGIN IMMEDIATE")
                 event = args.retry or args.discard
+                # A dormant binding has no worker to expire an interrupted request.
+                if "claim_token" in columns:
+                    expire_inflight(db, event, by_id=True)
                 allowed = ("pending", "failed", "uncertain")
                 row = db.execute("SELECT * FROM events WHERE id=?", (event,)).fetchone()
                 if row is None or row["state"] not in allowed:
