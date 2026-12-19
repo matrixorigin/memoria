@@ -161,10 +161,11 @@ class MemoryPage:
             )
         next_cursor = d.get("next_cursor")
         if next_cursor is not None and (
-            not isinstance(next_cursor, str) or not next_cursor
+            not isinstance(next_cursor, str)
+            or re.fullmatch(r"[0-9a-fA-F]{32}", next_cursor) is None
         ):
             raise MemoriaResponseError(
-                "Invalid memory page: next_cursor must be a non-empty string or null"
+                "Invalid memory page: next_cursor must be a 32-character hexadecimal ID or null"
             )
         items = [Memory.from_dict(m) for m in d["items"]]
         return cls(items=items, next_cursor=next_cursor)

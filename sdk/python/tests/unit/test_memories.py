@@ -392,7 +392,7 @@ def test_structured_query(httpx_mock: HTTPXMock, client: MemoriaClient) -> None:
         "subject_id": "subject_1",
         "extra_metadata": {"scene": "incident", "rank": 2},
     }
-    httpx_mock.add_response(json={"items": [response], "next_cursor": "next_id"})
+    httpx_mock.add_response(json={"items": [response], "next_cursor": "aB" * 16})
 
     page = client.memories.query(
         extra_metadata_filter={"scene": "incident", "rank": 2},
@@ -403,7 +403,7 @@ def test_structured_query(httpx_mock: HTTPXMock, client: MemoriaClient) -> None:
 
     assert page.items[0].subject_id == "subject_1"
     assert page.items[0].extra_metadata == {"scene": "incident", "rank": 2}
-    assert page.next_cursor == "next_id"
+    assert page.next_cursor == "aB" * 16
     request = httpx_mock.get_request()
     assert request is not None
     assert request.url.path == "/v1/memories/query"
