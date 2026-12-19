@@ -52,6 +52,14 @@ def _branch_path(name: str, suffix: str = "") -> str:
     return f"/v1/branches/{encoded}{suffix}"
 
 
+def _diff_items_params(limit: int | None, cursor: str | None) -> dict[str, Any]:
+    # The REST endpoint only accepts a per-category limit. Sending a cursor
+    # would silently retrieve the same bounded preview, not the requested page.
+    if cursor is not None:
+        raise MemoriaValidationError("diff_items: cursor pagination is not supported")
+    return _strip_none({"limit": limit})
+
+
 def _branch_creation_response(data: Any, name: str) -> Branch:
     """Reject malformed success responses rather than reporting a phantom branch."""
     if isinstance(data, dict) and "error" not in data:
@@ -102,8 +110,8 @@ class BranchesResource:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> dict[str, Any]:
-        """Return per-entry diff with optional pagination."""
-        params = _strip_none({"limit": limit, "cursor": cursor})
+        """Return a bounded per-category diff; cursor pagination is not supported."""
+        params = _diff_items_params(limit, cursor)
         data = self._client._request("GET", _branch_path(name, "/diff-items"), params=params)
         return _require_object(data, "branch diff-items")
 
@@ -189,7 +197,8 @@ class AsyncBranchesResource:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> dict[str, Any]:
-        params = _strip_none({"limit": limit, "cursor": cursor})
+        """Return a bounded per-category diff; cursor pagination is not supported."""
+        params = _diff_items_params(limit, cursor)
         data = await self._client._arequest("GET", _branch_path(name, "/diff-items"), params=params)
         return _require_object(data, "branch diff-items")
 
