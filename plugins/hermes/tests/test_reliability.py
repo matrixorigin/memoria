@@ -359,6 +359,35 @@ def test_search_budget_keeps_all_hit_ids(factory, large_field):
         assert all(row["content"] and row["content_truncated"] for row in response["result"])
 
 
+@pytest.mark.parametrize(
+    "content", ["x" * 7500 + " final fact", '图"\\\n' * 1800], ids=["ascii", "escaped"]
+)
+def test_search_keeps_complete_text_when_only_metadata_overflows(factory, content):
+    make, server = factory
+    p = make()
+    rows = [
+        {
+            "memory_id": "a" * 32,
+            "memory_type": "semantic",
+            "subject_id": p._subject,
+            "content": content,
+            "extra_metadata": {"note": "m" * 24000},
+        },
+        {"memory_id": "b" * 32, "subject_id": p._subject, "content": "another result"},
+    ]
+    server.retrieve_handler = lambda r, b: httpx.Response(200, json=rows)
+    raw = p.handle_tool_call("memoria_search", {"query": "matching fact", "top_k": 2})
+    response = json.loads(raw)
+    assert len(raw) <= 30000
+    assert response["success"] and response["truncated"]
+    first, second = response["result"]
+    assert first["memory_id"] == rows[0]["memory_id"]
+    assert first["truncated"] and "extra_metadata" not in first
+    assert first["content"] == content
+    assert first["content_truncated"] is False
+    assert second == rows[1]
+
+
 def test_search_within_budget_preserves_full_rows(factory):
     make, server = factory
     p = make()

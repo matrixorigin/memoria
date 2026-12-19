@@ -192,14 +192,16 @@ def _search_json(rows: list) -> str:
         slim = {
             "memory_id": row.get("memory_id"),
             "memory_type": row.get("memory_type"),
-            "content": content[:6000],
-            "content_truncated": len(content) > 6000,
+            "content": content,
+            "content_truncated": False,
             "truncated": True,
         }
+        # Try the full text without metadata before falling back to a bounded excerpt.
         while len(json.dumps(slim, ensure_ascii=False)) > row_budget:
-            if not slim["content"]:
+            text = slim["content"]
+            if not text:
                 raise APIError("invalid_response")
-            slim["content"] = slim["content"][: len(slim["content"]) // 2]
+            slim["content"] = text[:6000] if len(text) > 6000 else text[: len(text) // 2]
             slim["content_truncated"] = True
         reduced.append(slim)
     return encode(reduced, truncated=True)
