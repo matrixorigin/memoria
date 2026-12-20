@@ -21,6 +21,14 @@ _PICK_SELECTOR_FIELDS = {
 }
 
 
+def _pick_target(target: str) -> str:
+    # Omitting the argument defaults to main. Do not let _strip_none turn
+    # an explicitly missing destination into a write to main.
+    if not isinstance(target, str) or not target:
+        raise MemoriaValidationError("pick: target must be a non-empty string")
+    return target
+
+
 def _pick_selector(selector: dict[str, Any]) -> dict[str, Any]:
     # The API ignores unknown selector fields. A nested dry_run would turn a
     # preview into a write, and a misplaced limit would leave top_k at five.
@@ -180,7 +188,7 @@ class BranchesResource:
             {
                 "selector": _pick_selector(selector),
                 "strategy": strategy,
-                "target": target,
+                "target": _pick_target(target),
                 "dry_run": dry_run,
             }
         )
@@ -267,7 +275,7 @@ class AsyncBranchesResource:
             {
                 "selector": _pick_selector(selector),
                 "strategy": strategy,
-                "target": target,
+                "target": _pick_target(target),
                 "dry_run": dry_run,
             }
         )
