@@ -310,6 +310,80 @@ function deferredFetch(
   return { reached: reachedPromise, release: () => release?.() };
 }
 
+describe("governance cache invalidation", () => {
+  it("refetches quarantined records for every local alias of the same API client", async () => {
+    const f = mockFetch();
+    const c = new MemoriaClient(buildApiConfig());
+    try {
+      f.respondWith(200, { purged: 1 });
+      await c.deleteMemory({ userId: "alice", memoryId: "m0" });
+      await cacheM1(c, f, "alice");
+      await cacheM1(c, f, "bob");
+      const result = { quarantined: 1, cleaned_stale: 0, orphan_graph_cleaned: 0 };
+      f.respondWith(200, result);
+      expect(await c.governance({ userId: "alice", force: true })).toEqual(result);
+
+      f.respondWith(200, null);
+      const before = f.calls.length;
+      expect(await c.getMemory({ userId: "alice", memoryId: "m1" })).toBeNull();
+      expect(await c.getMemory({ userId: "bob", memoryId: "m1" })).toBeNull();
+      expect(f.calls.length).toBe(before + 2);
+      expect(f.lastCall()?.url).toMatch(/\/memories\/m1$/);
+    } finally {
+      c.close();
+    }
+  });
+
+  it("keeps cached entries when governance skips work during cooldown", async () => {
+    const f = mockFetch();
+    const c = new MemoriaClient(buildApiConfig());
+    try {
+      await cacheM1(c, f);
+      f.respondWith(200, { skipped: true, cooldown_remaining_s: 42 });
+      await c.governance({ userId: "u" });
+      const before = f.calls.length;
+      expect(await c.getMemory({ userId: "u", memoryId: "m1" })).toMatchObject(MEMORY);
+      expect(f.calls.length).toBe(before);
+    } finally {
+      c.close();
+    }
+  });
+
+  it("revalidates after a later cleanup step fails and preserves the error", async () => {
+    const f = mockFetch();
+    const c = new MemoriaClient(buildApiConfig());
+    try {
+      await cacheM1(c, f);
+      f.respondWith(500, "cleanup failed after quarantine");
+      await expect(c.governance({ userId: "u" })).rejects.toThrow("cleanup failed");
+      f.respondWith(200, null);
+      expect(await c.getMemory({ userId: "u", memoryId: "m1" })).toBeNull();
+    } finally {
+      c.close();
+    }
+  });
+
+  it("does not recache a pre-governance response arriving after quarantine", async () => {
+    const f = deferredFetch(
+      (url) => url.endsWith("/retrieve"),
+      [MEMORY],
+      (url) => url.endsWith("/governance") ? { quarantined: 1 } : null,
+    );
+    const c = new MemoriaClient(buildApiConfig());
+    try {
+      const pending = c.retrieve({ userId: "u", query: "old", topK: 5 });
+      await f.reached;
+      await c.governance({ userId: "another-alias" });
+      f.release();
+      await pending;
+      expect(await c.getMemory({ userId: "u", memoryId: "m1" })).toBeNull();
+    } finally {
+      f.release();
+      c.close();
+    }
+  });
+});
+
 describe("cache generation across concurrent operations", () => {
   // An id-scoped mutation must advance the generation, or a retrieval dispatched
   // before it can restore exactly the record that was just removed.

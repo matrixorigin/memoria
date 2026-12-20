@@ -316,6 +316,7 @@ export class MemoriaClient {
    * invalidation would write pre-purge (or pre-checkout) records back in.
    */
   private readonly cacheGeneration = new Map<string, number>();
+  private governanceGeneration = 0;
 
   constructor(private readonly config: MemoriaPluginConfig) {}
 
@@ -625,11 +626,23 @@ export class MemoriaClient {
     userId: string;
     force?: boolean;
   }) {
-    return parseGenericResult(
-      await this.callToolText(params.userId, "memory_governance", {
-        force: params.force ?? false,
-      }),
-    );
+    let result: Record<string, unknown> | undefined;
+    try {
+      result = parseGenericResult(
+        await this.callToolText(params.userId, "memory_governance", {
+          force: params.force ?? false,
+        }),
+      );
+      return result;
+    } finally {
+      // Quarantine deletes rows before later cleanup steps can fail. Only a
+      // cooldown skip guarantees that the cached records are still untouched.
+      if (result?.skipped !== true) {
+        // The API key scopes governance across all local userId aliases.
+        this.memoryCache.clear();
+        this.governanceGeneration++;
+      }
+    }
   }
 
   async consolidate(params: {
@@ -864,11 +877,11 @@ export class MemoriaClient {
   }
 
   private bumpGeneration(userId: string) {
-    this.cacheGeneration.set(userId, this.currentGeneration(userId) + 1);
+    this.cacheGeneration.set(userId, (this.cacheGeneration.get(userId) ?? 0) + 1);
   }
 
   private currentGeneration(userId: string) {
-    return this.cacheGeneration.get(userId) ?? 0;
+    return this.governanceGeneration + (this.cacheGeneration.get(userId) ?? 0);
   }
 
   private cacheMemories(userId: string, memories: MemoriaMemoryRecord[], generation?: number) {
