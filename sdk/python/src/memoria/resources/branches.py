@@ -3,14 +3,41 @@
 from __future__ import annotations
 
 import builtins
+import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from ..exceptions import MemoriaConnectionError, MemoriaResponseError
+from ..exceptions import MemoriaConnectionError, MemoriaResponseError, MemoriaValidationError
 from ..models import ApplyResult, Branch, _require_object
 
 if TYPE_CHECKING:
     from .._http import _HttpTransport
+
+
+_PICK_SELECTOR_FIELDS = {
+    "key_list": {"type", "keys"},
+    "snapshot_range": {"type", "from_snapshot", "to_snapshot"},
+    "retrieve": {"type", "query", "top_k", "min_score"},
+}
+
+
+def _pick_selector(selector: dict[str, Any]) -> dict[str, Any]:
+    # The API ignores unknown selector fields. A nested dry_run would turn a
+    # preview into a write, and a misplaced limit would leave top_k at five.
+    if not isinstance(selector, dict):
+        raise MemoriaValidationError("pick: selector must be an object")
+    fields = selector.copy()
+    kind = fields.get("type")
+    if not isinstance(kind, str) or kind not in _PICK_SELECTOR_FIELDS:
+        raise MemoriaValidationError(
+            "pick: selector type must be key_list, snapshot_range or retrieve"
+        )
+    if "dry_run" in fields:
+        raise MemoriaValidationError("pick: pass dry_run as a separate argument outside selector")
+    if not fields.keys() <= _PICK_SELECTOR_FIELDS[kind]:
+        allowed = ", ".join(sorted(_PICK_SELECTOR_FIELDS[kind]))
+        raise MemoriaValidationError(f"pick: {kind} selector only accepts {allowed}")
+    return fields
 
 
 def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
@@ -26,6 +53,14 @@ def _branch_path(name: str, suffix: str = "") -> str:
     return f"/v1/branches/{encoded}{suffix}"
 
 
+def _diff_items_params(limit: int | None, cursor: str | None) -> dict[str, Any]:
+    # The REST endpoint only accepts a per-category limit. Sending a cursor
+    # would silently retrieve the same bounded preview, not the requested page.
+    if cursor is not None:
+        raise MemoriaValidationError("diff_items: cursor pagination is not supported")
+    return _strip_none({"limit": limit})
+
+
 def _branch_creation_response(data: Any, name: str) -> Branch:
     """Reject malformed success responses rather than reporting a phantom branch."""
     if isinstance(data, dict) and "error" not in data:
@@ -35,6 +70,25 @@ def _branch_creation_response(data: Any, name: str) -> Branch:
         elif data.get("result") == f"Created branch '{name}'":
             return Branch(name=name)
     raise MemoriaConnectionError("Invalid branch creation response")
+
+
+def _validate_checkout_response(data: Any, name: str) -> None:
+    # Subsequent writes without an explicit branch use the server's active branch.
+    receipt = _require_object(data, "branch checkout")
+    # Keep the legacy acknowledgement exact: health endpoints also return status=ok.
+    if receipt == {"status": "ok"}:
+        return
+    result = receipt.get("result")
+    if (
+        receipt.keys() == {"result"}
+        and isinstance(result, str)
+        and re.fullmatch(
+            rf"Switched to branch '{re.escape(name)}'(?:\. [0-9]+ memories on this branch\.)?",
+            result,
+        )
+    ):
+        return
+    raise MemoriaResponseError("Invalid branch checkout response: switch not confirmed")
 
 
 def _parse_branch_list(data: Any) -> list[Branch]:
@@ -58,11 +112,12 @@ class BranchesResource:
         return _branch_creation_response(data, name)
 
     def list(self) -> list[Branch]:
-        data = self._client._request("GET", "/v1/branches")
+        data = self._client._request("GET", "/v1/branches", reject_empty_json=True)
         return _parse_branch_list(data)
 
     def checkout(self, name: str) -> None:
-        self._client._request("POST", _branch_path(name, "/checkout"), json={})
+        data = self._client._request("POST", _branch_path(name, "/checkout"), json={})
+        _validate_checkout_response(data, name)
 
     def diff(self, name: str) -> dict[str, Any]:
         """Return high-level diff statistics (no pagination)."""
@@ -76,8 +131,8 @@ class BranchesResource:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> dict[str, Any]:
-        """Return per-entry diff with optional pagination."""
-        params = _strip_none({"limit": limit, "cursor": cursor})
+        """Return a bounded per-category diff; cursor pagination is not supported."""
+        params = _diff_items_params(limit, cursor)
         data = self._client._request("GET", _branch_path(name, "/diff-items"), params=params)
         return _require_object(data, "branch diff-items")
 
@@ -123,7 +178,7 @@ class BranchesResource:
     ) -> dict[str, Any]:
         body = _strip_none(
             {
-                "selector": selector,
+                "selector": _pick_selector(selector),
                 "strategy": strategy,
                 "target": target,
                 "dry_run": dry_run,
@@ -146,11 +201,12 @@ class AsyncBranchesResource:
         return _branch_creation_response(data, name)
 
     async def list(self) -> list[Branch]:
-        data = await self._client._arequest("GET", "/v1/branches")
+        data = await self._client._arequest("GET", "/v1/branches", reject_empty_json=True)
         return _parse_branch_list(data)
 
     async def checkout(self, name: str) -> None:
-        await self._client._arequest("POST", _branch_path(name, "/checkout"), json={})
+        data = await self._client._arequest("POST", _branch_path(name, "/checkout"), json={})
+        _validate_checkout_response(data, name)
 
     async def diff(self, name: str) -> dict[str, Any]:
         data = await self._client._arequest("GET", _branch_path(name, "/diff"))
@@ -163,7 +219,8 @@ class AsyncBranchesResource:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> dict[str, Any]:
-        params = _strip_none({"limit": limit, "cursor": cursor})
+        """Return a bounded per-category diff; cursor pagination is not supported."""
+        params = _diff_items_params(limit, cursor)
         data = await self._client._arequest("GET", _branch_path(name, "/diff-items"), params=params)
         return _require_object(data, "branch diff-items")
 
@@ -208,7 +265,7 @@ class AsyncBranchesResource:
     ) -> dict[str, Any]:
         body = _strip_none(
             {
-                "selector": selector,
+                "selector": _pick_selector(selector),
                 "strategy": strategy,
                 "target": target,
                 "dry_run": dry_run,
@@ -220,4 +277,3 @@ class AsyncBranchesResource:
             ),
             "branch pick",
         )
-

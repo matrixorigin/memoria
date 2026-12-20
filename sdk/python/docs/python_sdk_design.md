@@ -290,7 +290,9 @@ client.branches.checkout(name="experiment_1")
 # diff: high-level stats (no pagination) — GET /v1/branches/{name}/diff
 diff = client.branches.diff(name="experiment_1")
 
-# diff_items: per-item changes (paginated) — GET /v1/branches/{name}/diff-items
+# diff_items: bounded per-category preview — GET /v1/branches/{name}/diff-items
+# limit defaults to 100 (max 500 per category); the REST API has no cursor pagination.
+# A non-None cursor raises MemoriaValidationError rather than returning the same preview.
 items = client.branches.diff_items(name="experiment_1", limit=50)
 
 # merge: default strategy="accept" (accept|replace|append)

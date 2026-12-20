@@ -25,11 +25,29 @@ def _snapshot_path(name: str, suffix: str = "") -> str:
     return f"/v1/snapshots/{encoded}{suffix}"
 
 
-def _validate_delete_prefix(prefix: str | None) -> None:
+def _validate_delete_filters(names: list[str] | None, prefix: str | None) -> None:
+    # The server splits scalar names on commas and ignores non-string array
+    # entries. Reject malformed input before it can select a different set.
+    if names is not None and (
+        not isinstance(names, list) or any(not isinstance(name, str) for name in names)
+    ):
+        raise MemoriaValidationError("delete: names must be a list of strings")
     # The API implements prefix deletion with starts_with(). An empty prefix
     # therefore matches every visible snapshot instead of acting as a no-op.
     if prefix is not None and not prefix.strip():
         raise MemoriaValidationError("delete: prefix must not be empty")
+
+
+def _validate_delete_names(name: str | None, names: list[str] | None) -> None:
+    # Both DELETE and bulk POST reach a server selector that trims each
+    # name. Never let padding silently redirect a delete to another name.
+    targets = [name] if name is not None else names
+    if isinstance(targets, list):
+        for target in targets:
+            if isinstance(target, str) and (not target or target != target.strip()):
+                raise MemoriaValidationError(
+                    "delete: snapshot names must be non-empty without surrounding whitespace"
+                )
 
 
 def _parse_created_snapshot(data: Any) -> Snapshot:
@@ -42,11 +60,22 @@ def _parse_created_snapshot(data: Any) -> Snapshot:
     return Snapshot.from_dict(data)
 
 
-def _snapshot_page_params(limit: int, offset: int) -> dict[str, int]:
+def _snapshot_list_params(
+    limit: int, offset: int, include_safety: bool | None, resolve_memory_counts: bool | None
+) -> dict[str, int | bool]:
     for name, value in (("limit", limit), ("offset", offset)):
         if isinstance(value, bool) or not isinstance(value, int) or not -2**63 <= value < 2**63:
             raise MemoriaValidationError(f"snapshot list: {name} must be a signed 64-bit integer")
-    return {"limit": limit, "offset": offset}
+    params: dict[str, int | bool] = {"limit": limit, "offset": offset}
+    for name, flag in (
+        ("include_safety", include_safety),
+        ("resolve_memory_counts", resolve_memory_counts),
+    ):
+        if flag is not None:
+            if not isinstance(flag, bool):
+                raise MemoriaValidationError(f"snapshot list: {name} must be a boolean")
+            params[name] = flag
+    return params
 
 
 def _parse_snapshot_list(data: Any) -> builtins.list[Snapshot]:
@@ -72,7 +101,7 @@ def _parse_snapshot_list(data: Any) -> builtins.list[Snapshot]:
     if any(
         not isinstance(item, dict)
         or not isinstance(item.get("name"), str)
-        or not item["name"]
+        or not item["name"].strip()
         for item in items
     ):
         raise MemoriaConnectionError("snapshot list response contains an invalid snapshot")
@@ -100,11 +129,7 @@ class SnapshotsResource:
         resolve_memory_counts: bool | None = None,
     ) -> list[Snapshot]:
         """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
-        params = _strip_none({
-            **_snapshot_page_params(limit, offset),
-            "include_safety": include_safety,
-            "resolve_memory_counts": resolve_memory_counts,
-        })
+        params = _snapshot_list_params(limit, offset, include_safety, resolve_memory_counts)
         data = self._client._request("GET", "/v1/snapshots", params=params)
         return _parse_snapshot_list(data)
 
@@ -127,7 +152,7 @@ class SnapshotsResource:
         Ambiguous failures are not retried by default: a snapshot can be
         recreated with the same name before the client retries.
         """
-        _validate_delete_prefix(prefix)
+        _validate_delete_filters(names, prefix)
         selectors = sum(
             [
                 1 if name is not None else 0,
@@ -144,6 +169,7 @@ class SnapshotsResource:
             raise MemoriaValidationError(
                 "delete: name, names, prefix, older_than are mutually exclusive"
             )
+        _validate_delete_names(name, names)
         if name is not None:
             # A retry after a lost response could delete a replacement snapshot.
             self._client._request("DELETE", _snapshot_path(name), idempotent=False)
@@ -170,11 +196,7 @@ class AsyncSnapshotsResource:
         resolve_memory_counts: bool | None = None,
     ) -> list[Snapshot]:
         """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
-        params = _strip_none({
-            **_snapshot_page_params(limit, offset),
-            "include_safety": include_safety,
-            "resolve_memory_counts": resolve_memory_counts,
-        })
+        params = _snapshot_list_params(limit, offset, include_safety, resolve_memory_counts)
         data = await self._client._arequest("GET", "/v1/snapshots", params=params)
         return _parse_snapshot_list(data)
 
@@ -190,7 +212,7 @@ class AsyncSnapshotsResource:
         older_than: str | None = None,
     ) -> None:
         """Delete snapshots; ambiguous failures are not retried by default."""
-        _validate_delete_prefix(prefix)
+        _validate_delete_filters(names, prefix)
         selectors = sum(
             [
                 1 if name is not None else 0,
@@ -207,6 +229,7 @@ class AsyncSnapshotsResource:
             raise MemoriaValidationError(
                 "delete: name, names, prefix, older_than are mutually exclusive"
             )
+        _validate_delete_names(name, names)
         if name is not None:
             # A retry after a lost response could delete a replacement snapshot.
             await self._client._arequest("DELETE", _snapshot_path(name), idempotent=False)

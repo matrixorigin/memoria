@@ -150,5 +150,28 @@ else
   fi
 fi
 
+export SCENARIO=direct_valid CURL_CALLS="$ROOT/invalid-option-curls.log"
+unset MEMORIA_GHPROXY
+for option in -v --version -d --dir --tool --api-url --token; do
+  for kind in absent empty next_option; do
+    values=()
+    case "$kind" in
+      empty) values=("") ;;
+      next_option) values=(--dry-run) ;;
+    esac
+    if sh "$SCRIPT" -v v1.0.0 -n "$option" "${values[@]}" > "$ROOT/invalid-option" 2>&1; then
+      echo "FAIL missing value accepted: $option ($kind)"
+      failed=$((failed+1))
+    elif grep -Fq -- "$option requires a value" "$ROOT/invalid-option" \
+        && [[ ! -s "$CURL_CALLS" ]]; then
+      echo "PASS missing value rejected before download: $option ($kind)"
+      passed=$((passed+1))
+    else
+      echo "FAIL missing value lacks diagnostic or caused download: $option ($kind)"
+      failed=$((failed+1))
+    fi
+  done
+done
+
 printf 'RESULT: %s passed, %s failed\n' "$passed" "$failed"
 ((failed == 0))

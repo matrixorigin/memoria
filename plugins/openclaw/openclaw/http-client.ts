@@ -43,6 +43,13 @@ export class MemoriaHttpTransport {
    * text-content structure the MCP session would return.
    */
   async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    if (name === "memory_store" || name === "memory_correct") {
+      const receipt = await this.mutateMemory(name, args);
+      const verb = name === "memory_store" ? "Stored" : "Corrected";
+      return {
+        content: [{ type: "text", text: `${verb} memory ${receipt.memory_id}: ${receipt.content}` }],
+      };
+    }
     const result = await this.dispatch(name, args);
     if (name === "memory_branches") {
       // Keep the human-readable envelope, but do not make callers recover
@@ -60,8 +67,6 @@ export class MemoriaHttpTransport {
 
   private async dispatch(tool: string, args: Record<string, unknown>): Promise<unknown> {
     switch (tool) {
-      case "memory_store":
-        return this.store(args);
       case "memory_retrieve":
         return this.retrieve(args);
       case "memory_search":
@@ -72,8 +77,6 @@ export class MemoriaHttpTransport {
         return this.getOne(args);
       case "memory_profile":
         return this.profile();
-      case "memory_correct":
-        return this.correct(args);
       case "memory_purge":
         return this.purge(args);
       case "memory_observe":
@@ -115,6 +118,11 @@ export class MemoriaHttpTransport {
 
   // ── Memory CRUD ────────────────────────────────────────────────
 
+  /** Keep the server's mutation receipt intact for the typed client. */
+  async mutateMemory(tool: "memory_store" | "memory_correct", args: Record<string, unknown>) {
+    return tool === "memory_store" ? this.store(args) : this.correct(args);
+  }
+
   private async store(args: Record<string, unknown>) {
     const body: Record<string, unknown> = { content: args.content };
     if (args.memory_type) body.memory_type = args.memory_type;
@@ -127,7 +135,7 @@ export class MemoriaHttpTransport {
       throw new Error("Memoria API returned invalid store response: missing memory_id");
     }
     const content = rec?.content ?? args.content ?? "";
-    return `Stored memory ${id}: ${content}`;
+    return { ...rec, memory_id: id, content };
   }
 
   private async retrieve(args: Record<string, unknown>) {
@@ -224,7 +232,7 @@ export class MemoriaHttpTransport {
       if (typeof rec?.memory_id !== "string" || !rec.memory_id.trim()) {
         throw new Error("Memoria API returned invalid correction response: missing memory_id");
       }
-      return `Corrected memory ${rec.memory_id}: ${rec.content ?? args.new_content}`;
+      return { ...rec, memory_id: rec.memory_id, content: rec.content ?? args.new_content };
     }
     // Correct by query
     const body: Record<string, unknown> = {
@@ -237,7 +245,7 @@ export class MemoriaHttpTransport {
     if (typeof rec?.memory_id !== "string" || !rec.memory_id.trim()) {
       throw new Error("Memoria API returned invalid correction response: missing memory_id");
     }
-    return `Corrected memory ${rec.memory_id}: ${rec.content ?? args.new_content}`;
+    return { ...rec, memory_id: rec.memory_id, content: rec.content ?? args.new_content };
   }
 
   private async purge(args: Record<string, unknown>) {

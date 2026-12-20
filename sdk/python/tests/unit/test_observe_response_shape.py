@@ -74,3 +74,25 @@ async def test_null_memories_field_is_empty_async(async_client, httpx_mock, meth
 def test_valid_observe_bodies_still_parse(sync_client, httpx_mock, body):
     httpx_mock.add_response(json=body)
     assert sync_client.observe(MESSAGES).memories == body.get("memories", [])
+
+
+@pytest.mark.parametrize("method", ["observe", "observe_deduplicated"])
+@pytest.mark.parametrize("warning", [False, 17, [], {"detail": "retry later"}])
+def test_non_string_warning_rejected_sync(sync_client, httpx_mock, method, warning):
+    httpx_mock.add_response(json={"memories": [], "warning": warning})
+    with pytest.raises(MemoriaResponseError, match="warning"):
+        _call(sync_client, method)
+
+
+@pytest.mark.parametrize("method", ["observe", "observe_deduplicated"])
+@pytest.mark.parametrize("warning", [False, 17, [], {"detail": "retry later"}])
+async def test_non_string_warning_rejected_async(async_client, httpx_mock, method, warning):
+    httpx_mock.add_response(json={"memories": [], "warning": warning})
+    with pytest.raises(MemoriaResponseError, match="warning"):
+        await _call(async_client, method)
+
+
+@pytest.mark.parametrize("warning", [None, "", "  use stored messages  "])
+def test_typed_warning_preserved(sync_client, httpx_mock, warning):
+    httpx_mock.add_response(json={"memories": [], "warning": warning})
+    assert sync_client.observe(MESSAGES).warning == warning
