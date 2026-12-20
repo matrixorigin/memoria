@@ -145,6 +145,13 @@ class Memory:
         )
 
 
+def _check_read_result(data: dict[str, Any]) -> None:
+    # An error envelope may include an empty array or partial results. Neither
+    # confirms that the read succeeded or that pagination is complete.
+    if data.get("error") or data.get("success") is False or data.get("ok") is False:
+        raise MemoriaResponseError("Invalid memory read response: server reported a failure")
+
+
 @dataclass
 class MemoryPage:
     """Paginated list of memories."""
@@ -159,6 +166,7 @@ class MemoryPage:
             raise MemoriaResponseError(
                 "Invalid memory page: expected an object with an items array"
             )
+        _check_read_result(d)
         next_cursor = d.get("next_cursor")
         if next_cursor is not None and (
             not isinstance(next_cursor, str)
@@ -194,6 +202,7 @@ class RetrieveResult:
             raise MemoriaResponseError(
                 "Invalid retrieve response: expected a results or items array"
             )
+        _check_read_result(d)
         explain = d.get("explain")
         if explain is not None and not isinstance(explain, dict):
             raise MemoriaResponseError(
