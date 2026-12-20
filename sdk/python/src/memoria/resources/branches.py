@@ -63,7 +63,7 @@ def _diff_items_params(limit: int | None, cursor: str | None) -> dict[str, Any]:
 
 def _branch_creation_response(data: Any, name: str) -> Branch:
     """Reject malformed success responses rather than reporting a phantom branch."""
-    if isinstance(data, dict) and "error" not in data:
+    if isinstance(data, dict) and "error" not in data and data.get("success") is not False:
         if "name" in data:
             if data["name"] == name and "result" not in data:
                 return Branch.from_dict(data)
