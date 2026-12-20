@@ -184,6 +184,11 @@ function readString(
   return preserveWhitespace ? raw : raw.trim();
 }
 
+// A supplied ID must not silently turn into a query or topic mutation.
+function readMutationMemoryId(params: Record<string, unknown>): string | undefined {
+  return readString(params, "memoryId", { required: params.memoryId !== undefined });
+}
+
 function readNumber(params: Record<string, unknown>, key: string): number | undefined {
   const raw = params[key];
   return typeof raw === "number" && Number.isFinite(raw) ? raw : undefined;
@@ -890,7 +895,7 @@ const plugin = {
           ),
           execute: async (_toolCallId: string, rawParams: unknown) => {
             const params = asRecord(rawParams) ?? {};
-            const memoryId = readString(params, "memoryId");
+            const memoryId = readMutationMemoryId(params);
             const query = readString(params, "query");
             const newContent = readString(params, "newContent", {
               required: true,
@@ -935,7 +940,7 @@ const plugin = {
           }),
           execute: async (_toolCallId: string, rawParams: unknown) => {
             const params = asRecord(rawParams) ?? {};
-            const memoryId = readString(params, "memoryId");
+            const memoryId = readMutationMemoryId(params);
             const topic = readString(params, "topic");
             const reason = readString(params, "reason") ?? "";
             const userId = resolveUserId(config, ctx, readString(params, "userId"));
@@ -971,7 +976,7 @@ const plugin = {
           }),
           execute: async (_toolCallId: string, rawParams: unknown) => {
             const params = asRecord(rawParams) ?? {};
-            const memoryId = readString(params, "memoryId");
+            const memoryId = readMutationMemoryId(params);
             const query = readString(params, "query");
             const reason = readString(params, "reason") ?? "";
             const userId = resolveUserId(config, ctx, readString(params, "userId"));
