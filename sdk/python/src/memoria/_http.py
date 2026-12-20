@@ -12,6 +12,7 @@ that call ``self._client._request(...)`` or ``await self._client._arequest(...)`
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -20,6 +21,7 @@ from datetime import timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 
+import anyio
 import httpx
 
 from .exceptions import (
@@ -144,6 +146,16 @@ def _has_json_media_type(resp: httpx.Response) -> bool:
     return subtype == "json" or subtype.endswith("+json")
 
 
+def _is_empty_success(resp: httpx.Response, reject_empty_json: bool) -> bool:
+    if resp.status_code == 204:
+        return True
+    if resp.content:
+        return False
+    # Opted-in resources must distinguish a truncated JSON document from
+    # an intentional no-content response. Use the existing decoder and retries.
+    return not (reject_empty_json and resp.status_code == 200 and _has_json_media_type(resp))
+
+
 def _map_error(resp: httpx.Response) -> MemoriaAPIError:
     """Convert an error HTTP response to the appropriate exception subclass."""
     try:
@@ -169,6 +181,20 @@ def _map_error(resp: httpx.Response) -> MemoriaAPIError:
         return MemoriaServerError(sc, detail)
     return MemoriaAPIError(sc, detail)
 
+
+
+async def _async_backoff(attempt: int) -> None:
+    await _async_sleep(_backoff(attempt))
+
+
+async def _async_sleep(delay: float) -> None:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # HTTPX can also run under Trio, without an asyncio event loop.
+        await anyio.sleep(delay)
+    else:
+        await asyncio.sleep(delay)
 
 
 def _backoff(attempt: int) -> float:
@@ -284,6 +310,7 @@ class _HttpTransport:
         params: dict[str, Any] | None = None,
         json: Any = None,
         idempotent: bool | None = None,
+        reject_empty_json: bool = False,
     ) -> Any:
         """Execute a synchronous HTTP request with retry logic.
 
@@ -319,7 +346,7 @@ class _HttpTransport:
                 raise MemoriaConnectionError(str(exc)) from exc
 
             if resp.is_success:
-                if resp.status_code == 204 or not resp.content:
+                if _is_empty_success(resp, reject_empty_json):
                     return None
                 if _has_json_media_type(resp):
                     try:
@@ -367,13 +394,12 @@ class _HttpTransport:
         params: dict[str, Any] | None = None,
         json: Any = None,
         idempotent: bool | None = None,
+        reject_empty_json: bool = False,
     ) -> Any:
         """Execute an asynchronous HTTP request with retry logic.
 
         Same retry policy as _request — see its docstring for details.
         """
-        import asyncio
-
         url = self._url(path)
         last_exc: Exception | None = None
         for attempt in range(self._max_retries + 1):
@@ -391,12 +417,12 @@ class _HttpTransport:
                 if attempt < self._max_retries and _should_retry_network_error(
                     method, exc, self._retry_unsafe_writes, idempotent
                 ):
-                    await asyncio.sleep(_backoff(attempt))
+                    await _async_backoff(attempt)
                     continue
                 raise MemoriaConnectionError(str(exc)) from exc
 
             if resp.is_success:
-                if resp.status_code == 204 or not resp.content:
+                if _is_empty_success(resp, reject_empty_json):
                     return None
                 if _has_json_media_type(resp):
                     try:
@@ -408,7 +434,7 @@ class _HttpTransport:
                         if attempt < self._max_retries and (
                             _is_idempotent(method, idempotent) or self._retry_unsafe_writes
                         ):
-                            await asyncio.sleep(_backoff(attempt))
+                            await _async_backoff(attempt)
                             continue
                         raise MemoriaConnectionError(
                             "Invalid JSON response from Memoria API"
@@ -422,7 +448,7 @@ class _HttpTransport:
                 _should_retry(method, resp.status_code, self._retry_unsafe_writes, idempotent)
                 and attempt < self._max_retries
             ):
-                await asyncio.sleep(_retry_delay(resp, attempt, self._timeout))
+                await _async_sleep(_retry_delay(resp, attempt, self._timeout))
                 continue
 
             raise _map_error(resp)

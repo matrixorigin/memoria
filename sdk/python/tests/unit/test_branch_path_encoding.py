@@ -6,7 +6,7 @@ import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
-from memoria import AsyncMemoriaClient, MemoriaClient
+from memoria import AsyncMemoriaClient, MemoriaClient, MemoriaValidationError
 from tests.conftest import API_KEY, BASE_URL
 
 NAMES = [
@@ -21,7 +21,7 @@ NAMES = [
 OPERATIONS = [
     ("checkout", b"/checkout", {}),
     ("diff", b"/diff", {}),
-    ("diff_items", b"/diff-items", {"limit": 2, "cursor": "next"}),
+    ("diff_items", b"/diff-items", {"limit": 2}),
     ("merge", b"/merge", {}),
     ("delete", b"", {}),
     ("apply", b"/apply", {"adds": ["memory-1"]}),
@@ -34,9 +34,11 @@ def assert_branch_request(
 ) -> httpx.Response:
     assert request.url.raw_path.split(b"?", 1)[0] == b"/v1/branches/" + encoded_name + suffix
     if suffix == b"/diff-items":
-        assert dict(request.url.params) == {"limit": "2", "cursor": "next"}
+        assert dict(request.url.params) == {"limit": "2"}
     else:
         assert not request.url.query
+    if suffix == b"/checkout":
+        return httpx.Response(200, json={"status": "ok"})
     if suffix == b"/apply":
         # Keep the path-encoding fixture faithful to the API's required receipt.
         return httpx.Response(
@@ -77,3 +79,51 @@ async def test_async_branch_name_is_one_segment(
     async with AsyncMemoriaClient(base_url=BASE_URL, api_key=API_KEY, max_retries=0) as client:
         await getattr(client.branches, operation)(name, **kwargs)
     assert len(httpx_mock.get_requests()) == 1
+
+
+# The engine's diff-items response has five bounded categories, not a cursor.
+# A mock that models this contract deliberately ignores query cursor values.
+DIFF_PREVIEW = {
+    "branch": "experiment",
+    "against": "main",
+    "added": [
+        {"memory_id": "memory-1", "content": "example", "memory_type": "semantic"}
+    ],
+    "updated": [],
+    "removed": [],
+    "conflicts": [],
+    "behind_main": [],
+}
+
+
+def diff_handler(calls):
+    def handle(request):
+        calls.append(request)
+        return httpx.Response(200, json=DIFF_PREVIEW)
+    return handle
+
+
+@pytest.mark.parametrize("cursor", ["next-page", ""])
+def test_sync_diff_items_does_not_report_the_first_page_as_a_later_page(cursor):
+    calls = []
+    with MemoriaClient(BASE_URL, API_KEY, max_retries=0) as client:
+        client._http.close()
+        client._http = httpx.Client(transport=httpx.MockTransport(diff_handler(calls)))
+        assert client.branches.diff_items("experiment", limit=1) == DIFF_PREVIEW
+        assert dict(calls[0].url.params) == {"limit": "1"}
+        with pytest.raises(MemoriaValidationError, match="cursor"):
+            client.branches.diff_items("experiment", limit=1, cursor=cursor)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("cursor", ["next-page", ""])
+async def test_async_diff_items_does_not_report_the_first_page_as_a_later_page(cursor):
+    calls = []
+    async with AsyncMemoriaClient(BASE_URL, API_KEY, max_retries=0) as client:
+        await client._ahttp.aclose()
+        client._ahttp = httpx.AsyncClient(transport=httpx.MockTransport(diff_handler(calls)))
+        assert await client.branches.diff_items("experiment", limit=1) == DIFF_PREVIEW
+        assert dict(calls[0].url.params) == {"limit": "1"}
+        with pytest.raises(MemoriaValidationError, match="cursor"):
+            await client.branches.diff_items("experiment", limit=1, cursor=cursor)
+    assert len(calls) == 1

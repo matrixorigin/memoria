@@ -187,6 +187,44 @@ def test_late_finish_cannot_overwrite_manual_action_or_new_claim(tmp_path, actio
         assert box.counts("binding") == {"discarded": 1}
 
 
+@pytest.mark.parametrize("action", ["discard", "retry"])
+def test_diagnostics_recovers_only_the_expired_claim_on_an_inactive_binding(
+    tmp_path, capsys, action
+):
+    box = Outbox(tmp_path / "plugin-data/memoria")
+    for history in ("first", "second"):
+        box.enqueue("old", {"messages": []}, history)
+    old = box.claim("old")
+    other = box.claim("old")
+    home = ["--home", str(tmp_path)]
+    command = [*home, "--" + action, old["id"]]
+    if action == "retry":
+        command.append("--acknowledge-duplicate-risk")
+    with pytest.raises(SystemExit):
+        diagnostics(command)
+    assert box.counts("old") == {"inflight": 2}
+
+    with box.db() as db:
+        db.execute("UPDATE events SET updated=?", (time.time() - 121,))
+    assert box.claim("current") is None
+    if action == "retry":
+        with pytest.raises(SystemExit):
+            diagnostics([*home, "--retry", old["id"]])
+        assert "Retry can duplicate" in capsys.readouterr().err
+        assert box.counts("old") == {"inflight": 2}
+
+    diagnostics(command)
+    assert not box.finish(old["id"], "done", claim_token=old["claim_token"])
+    assert box.finish(other["id"], "done", claim_token=other["claim_token"])
+    assert box.claim("current") is None
+    if action == "retry":
+        new = box.claim("old")
+        assert new["id"] == old["id"]
+        assert new["claim_token"] != old["claim_token"]
+    else:
+        assert box.counts("old") == {"discarded": 1, "done": 1}
+
+
 def test_safe_manual_retry_needs_no_duplicate_ack(tmp_path, capsys):
     box = Outbox(tmp_path / "plugin-data/memoria")
     box.enqueue("binding", {"messages": []}, "history")
@@ -321,6 +359,35 @@ def test_search_budget_keeps_all_hit_ids(factory, large_field):
         assert all(row["content"] and row["content_truncated"] for row in response["result"])
 
 
+@pytest.mark.parametrize(
+    "content", ["x" * 7500 + " final fact", '图"\\\n' * 1800], ids=["ascii", "escaped"]
+)
+def test_search_keeps_complete_text_when_only_metadata_overflows(factory, content):
+    make, server = factory
+    p = make()
+    rows = [
+        {
+            "memory_id": "a" * 32,
+            "memory_type": "semantic",
+            "subject_id": p._subject,
+            "content": content,
+            "extra_metadata": {"note": "m" * 24000},
+        },
+        {"memory_id": "b" * 32, "subject_id": p._subject, "content": "another result"},
+    ]
+    server.retrieve_handler = lambda r, b: httpx.Response(200, json=rows)
+    raw = p.handle_tool_call("memoria_search", {"query": "matching fact", "top_k": 2})
+    response = json.loads(raw)
+    assert len(raw) <= 30000
+    assert response["success"] and response["truncated"]
+    first, second = response["result"]
+    assert first["memory_id"] == rows[0]["memory_id"]
+    assert first["truncated"] and "extra_metadata" not in first
+    assert first["content"] == content
+    assert first["content_truncated"] is False
+    assert second == rows[1]
+
+
 def test_search_within_budget_preserves_full_rows(factory):
     make, server = factory
     p = make()
@@ -351,6 +418,53 @@ def test_profile_pages_after_output_budget_truncation(factory):
     assert first["result"]["next_cursor"] == rows[0]["memory_id"]
     second = call(p, "profile", cursor=first["result"]["next_cursor"], limit=1)
     assert second["result"]["items"][0]["memory_id"] == rows[1]["memory_id"]
+
+
+def test_profile_reduces_oversized_http_page_without_losing_position(factory):
+    make, server = factory
+    p = make(branch="notes")
+    rows = [
+        {
+            "memory_id": f"{i:032x}",
+            "subject_id": p._subject,
+            "memory_type": "profile",
+            "content": "x" * 22000,
+        }
+        for i in range(51, 0, -1)
+    ]
+
+    def profile(request):
+        params = request.url.params
+        remaining = [row for row in rows if row["memory_id"] < params["cursor"]]
+        items = remaining[: int(params["limit"])]
+        cursor = items[-1]["memory_id"] if len(remaining) > len(items) else None
+        return httpx.Response(200, json={"items": items, "next_cursor": cursor})
+
+    server.profile_handler = profile
+    first = call(p, "profile", cursor=rows[0]["memory_id"])
+    assert first["success"], first
+    assert first["result"]["items"] == rows[1:2]
+    assert first["result"]["next_cursor"] == rows[1]["memory_id"]
+    original, retry = [params for _, _, _, params in server.calls]
+    assert original == {
+        "branch": "notes",
+        "subject_id": p._subject,
+        "memory_type": "profile",
+        "cursor": rows[0]["memory_id"],
+        "limit": "50",
+    }
+    assert retry == {**original, "limit": "1"}
+    second = call(p, "profile", cursor=first["result"]["next_cursor"], limit=1)
+    assert second["result"]["items"] == rows[2:3]
+
+
+@pytest.mark.parametrize("limit, attempts", [(1, 1), (50, 2)])
+def test_profile_stops_when_one_record_exceeds_http_budget(factory, limit, attempts):
+    make, server = factory
+    p = make()
+    server.profile_handler = lambda r: httpx.Response(200, content=b"x" * (1024 * 1024 + 1))
+    assert call(p, "profile", limit=limit)["error"] == "response_too_large"
+    assert len(server.calls) == attempts
 
 
 def test_profile_preserves_oversized_first_record_identity(factory):

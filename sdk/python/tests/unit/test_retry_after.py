@@ -4,6 +4,7 @@ import asyncio
 from email.utils import formatdate
 from types import SimpleNamespace
 
+import anyio
 import httpx
 import pytest
 
@@ -125,3 +126,22 @@ def test_repeated_headers_are_ambiguous(httpx_mock, invoke):
     httpx_mock.add_response(json=[])
     assert call() == []
     assert delays == [0.5]
+
+
+def test_retry_after_under_trio(httpx_mock, monkeypatch):
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(anyio, "sleep", sleep)
+    httpx_mock.add_response(status_code=503, headers={"Retry-After": "3"})
+    httpx_mock.add_response(json=[])
+
+    async def run():
+        async with AsyncMemoriaClient(BASE_URL, API_KEY, max_retries=1) as client:
+            assert await client.branches.list() == []
+
+    anyio.run(run, backend="trio")
+    assert delays == [3]
+    assert len(httpx_mock.get_requests()) == 2

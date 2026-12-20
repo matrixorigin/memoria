@@ -40,11 +40,14 @@ def _parse_dt(value: object) -> datetime | None:
         # RFC 3339 timestamps can contain nanoseconds. Match datetime's newer
         # behavior: retain microseconds and truncate any finer precision.
         normalized = re.sub(
-            r"^([0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}\.)([0-9]+)",
+            r"^([0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}\.)([0-9]+)",
             lambda match: match[1] + match[2][:6].ljust(6, "0"),
             value,
         )
-        dt = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
+        # RFC 3339 permits lower-case t and z as well as T and Z.
+        if normalized.endswith(("Z", "z")):
+            normalized = normalized[:-1] + "+00:00"
+        dt = datetime.fromisoformat(normalized)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt
@@ -91,6 +94,14 @@ class Memory:
             if not isinstance(label, str) or not label.strip():
                 raise MemoriaResponseError(
                     f"Invalid memory response: {name} must be non-empty text"
+                )
+        if not isinstance(d.get("user_id", ""), str):
+            raise MemoriaResponseError("Invalid memory response: user_id must be a string")
+        for id_field in ("author_id", "subject_id", "session_id"):
+            value = d.get(id_field)
+            if value is not None and not isinstance(value, str):
+                raise MemoriaResponseError(
+                    f"Invalid memory response: {id_field} must be a string or null"
                 )
         raw_confidence = d.get("initial_confidence", 0.65)
         error = "Invalid memory response: initial_confidence must be a finite number from 0 to 1"
@@ -150,10 +161,11 @@ class MemoryPage:
             )
         next_cursor = d.get("next_cursor")
         if next_cursor is not None and (
-            not isinstance(next_cursor, str) or not next_cursor
+            not isinstance(next_cursor, str)
+            or re.fullmatch(r"[0-9a-fA-F]{32}", next_cursor) is None
         ):
             raise MemoriaResponseError(
-                "Invalid memory page: next_cursor must be a non-empty string or null"
+                "Invalid memory page: next_cursor must be a 32-character hexadecimal ID or null"
             )
         items = [Memory.from_dict(m) for m in d["items"]]
         return cls(items=items, next_cursor=next_cursor)
@@ -207,6 +219,12 @@ class PurgeResult:
         count = d.get("purged")
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             raise MemoriaResponseError("purged must be a non-negative integer")
+        for name in ("snapshot_name", "warning"):
+            value = d.get(name)
+            if value is not None and not isinstance(value, str):
+                raise MemoriaResponseError(
+                    f"Invalid purge response: {name} must be a string or null"
+                )
         return cls(
             purged=count,
             snapshot_name=d.get("snapshot_name"),
@@ -232,10 +250,13 @@ class Snapshot:
             isinstance(count, bool) or not isinstance(count, int) or not 0 <= count < 2**63
         ):
             raise MemoriaResponseError("snapshot memory_count must be a non-negative i64 or null")
+        description = d.get("description")
+        if description is not None and not isinstance(description, str):
+            raise MemoriaResponseError("snapshot description must be a string or null")
         return cls(
             name=d["name"],
             created_at=_parse_dt(d.get("created_at")),
-            description=d.get("description"),
+            description=description,
             memory_count=count,
         )
 
@@ -377,6 +398,11 @@ class GovernanceResult:
             raise MemoriaResponseError(
                 "Invalid governance response: cooldown_remaining_s must be a non-negative integer"
             )
+        status = d.get("status")
+        if status is not None and (not isinstance(status, str) or not status.strip()):
+            raise MemoriaResponseError(
+                "Invalid governance response: status must be non-blank text or null"
+            )
         warnings = d.get("warnings", [])
         if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
             raise MemoriaResponseError(
@@ -393,7 +419,7 @@ class GovernanceResult:
             quarantined=cls._count(d, "quarantined"),
             cleaned_stale=cls._count(d, "cleaned_stale"),
             orphan_graph_cleaned=cls._count(d, "orphan_graph_cleaned"),
-            status=d.get("status"),
+            status=status,
             conflicts_detected=cls._count(d, "conflicts_detected"),
             orphaned_scenes=cls._count(d, "orphaned_scenes"),
             promoted=cls._count(d, "promoted"),
@@ -432,4 +458,7 @@ class ObserveResult:
             )
         if any(not isinstance(memory, dict) for memory in memories):
             raise MemoriaResponseError("Invalid observe response: each memory must be an object")
-        return cls(memories=list(memories), warning=d.get("warning"))
+        warning = d.get("warning")
+        if warning is not None and not isinstance(warning, str):
+            raise MemoriaResponseError("Invalid observe response: warning must be a string or null")
+        return cls(memories=list(memories), warning=warning)
