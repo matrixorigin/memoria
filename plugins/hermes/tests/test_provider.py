@@ -187,6 +187,59 @@ def test_full_recall_hits_still_take_priority_over_excerpts(factory):
     assert provider.recall_status().count == 1
 
 
+@pytest.mark.parametrize("background", [False, True])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_session_switch_before_prefetch_lookup(factory, background, explicit):
+    make, server = factory
+    p = make()
+    query = "Recall my current project"
+    lock = p._lock
+
+    class SwitchBeforeLookup:
+        def __enter__(self):
+            # Let the switch win the first lock acquisition without relying on timing.
+            p._lock = lock
+            p.on_session_switch("session-2")
+            return lock.__enter__()
+
+        def __exit__(self, *args):
+            return lock.__exit__(*args)
+
+    def retrieve(request, body):
+        return httpx.Response(200, json=[{"subject_id": p._subject, "content": body["session_id"]}])
+
+    server.retrieve_handler = retrieve
+    p._lock = SwitchBeforeLookup()
+    session_id = "session-1" if explicit else ""
+    if background:
+        p.queue_prefetch(query, session_id=session_id)
+        eventually(lambda: not p._warming)
+    else:
+        assert (session_id or "session-2") in p.prefetch(query, session_id=session_id)
+    assert "session-1" in p.prefetch(query, session_id="session-1")
+    assert "session-2" in p.prefetch(query)
+    expected = ["session-1", "session-2"] if explicit else ["session-2", "session-1"]
+    assert [body["session_id"] for _, _, body, _ in server.calls] == expected
+
+
+@pytest.mark.parametrize("initial", ["session-1", ""])
+def test_session_switch_after_prefetch_lookup(factory, monkeypatch, initial):
+    make, server = factory
+    p = make()
+    p.on_session_switch(initial)
+    search = p._search
+
+    def switch_then_search(*args, **kwargs):
+        p.on_session_switch("session-2")
+        return search(*args, **kwargs)
+
+    monkeypatch.setattr(p, "_search", switch_then_search)
+    assert p.prefetch("Recall my current project") == ""
+    assert server.calls[-1][2]["session_id"] == initial
+    assert not p._cache
+    assert p.recall_status() is None
+
+
 def test_prefetch_cache_matches_query_and_session(factory):
     make, server = factory
     p = make()

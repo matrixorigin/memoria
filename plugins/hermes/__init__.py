@@ -340,8 +340,11 @@ class MemoriaMemoryProvider(MemoryProvider):
             self._ready = True
             cleanup.pop_all()
 
-    def _invalidate_cache(self):
+    def _invalidate_cache(self, *, new_session_id=None):
         with self._lock:
+            if new_session_id is not None:
+                self._session = new_session_id
+                self._last_recall = None
             self._generation += 1
             self._cache.clear()
 
@@ -361,10 +364,11 @@ class MemoriaMemoryProvider(MemoryProvider):
             "uncertain write was saved. Do not re-store recalled context."
         )
 
-    def _scope(self, session_id=""):
+    def _scope(self, session_id=None):
         return {
             "subject_id": self._subject,
-            "session_id": session_id or self._session,
+            # A prefetch may have pinned an empty session ID before a switch.
+            "session_id": self._session if session_id is None else session_id,
             "branch": self._cfg.branch,
         }
 
@@ -395,10 +399,11 @@ class MemoriaMemoryProvider(MemoryProvider):
             or is_trivial_prompt(query)
         ):
             return ""
-        cache_key = self._cache_key(query, session_id)
         try:
             with self._lock:
                 generation = self._generation
+                cache_key = self._cache_key(query, session_id)
+                session_id = cache_key[2]
                 cached = self._cache.get(cache_key)
             if cached and time.monotonic() - cached[0] < 30:
                 rows = cached[1]
@@ -434,8 +439,8 @@ class MemoriaMemoryProvider(MemoryProvider):
             or is_trivial_prompt(query)
         ):
             return
-        cache_key = self._cache_key(query, session_id)
         with self._lock:
+            cache_key = self._cache_key(query, session_id)
             # Bound concurrent jobs and pin identity/session before starting the worker.
             if cache_key in self._warming or len(self._warming) >= 2:
                 return
@@ -467,9 +472,7 @@ class MemoriaMemoryProvider(MemoryProvider):
         return self._last_recall
 
     def on_session_switch(self, new_session_id: str, **kwargs):
-        self._session = new_session_id
-        self._last_recall = None
-        self._invalidate_cache()
+        self._invalidate_cache(new_session_id=new_session_id)
 
     def sync_turn(
         self, user_content, assistant_content, *, session_id="", messages=None, turn_author=None
@@ -506,7 +509,7 @@ class MemoriaMemoryProvider(MemoryProvider):
                 self._binding,
                 {
                     "messages": pair,
-                    **self._scope(session_id),
+                    **self._scope(session_id or None),
                     **({"exclude_memory_ids": saved_ids} if saved_ids else {}),
                 },
                 digest(history or pair),
@@ -617,7 +620,7 @@ class MemoriaMemoryProvider(MemoryProvider):
             write = tool_name not in {"memoria_search", "memoria_profile"}
             if write and (not self._primary or writes_blocked()):
                 raise ValueError("external_write_paused_by_context_or_memory_write_approval")
-            scope = self._scope(kwargs.get("session_id", ""))
+            scope = self._scope(kwargs.get("session_id") or None)
             if tool_name == "memoria_search":
                 result = self._search(
                     args["query"], args.get("top_k", self._cfg.top_k), scope["session_id"]
