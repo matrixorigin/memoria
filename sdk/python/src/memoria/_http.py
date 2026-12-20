@@ -27,6 +27,7 @@ from .exceptions import (
     MemoriaConnectionError,
     MemoriaForbiddenError,
     MemoriaNotFoundError,
+    MemoriaResponseError,
     MemoriaServerError,
     MemoriaUnprocessableError,
     MemoriaValidationError,
@@ -144,6 +145,10 @@ def _has_json_media_type(resp: httpx.Response) -> bool:
 
 
 def _is_empty_success(resp: httpx.Response, reject_empty_json: bool) -> bool:
+    # The public delete methods return None for a completed deletion. A queued
+    # request cannot establish that outcome and must not be replayed.
+    if resp.status_code == 202 and resp.request.method == "DELETE":
+        raise MemoriaResponseError("HTTP 202: deletion accepted but completion is unconfirmed")
     if resp.status_code == 204:
         return True
     if resp.content:
