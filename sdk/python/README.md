@@ -223,7 +223,8 @@ except MemoriaAuthError:
     print("Check your API key, or you may have hit the rate limit")
 ```
 
-`ping()` accepts `ok` or a JSON object with `"status": "ok"` from `/health`.
+`ping()` accepts `ok` or a JSON object with `"status": "ok"` from `/health`,
+unless the object explicitly reports failure (`"success": false` or a non-empty error).
 Empty successful responses (204, empty 200 or JSON `null`) remain accepted for compatibility.
 This checks API reachability. Database readiness is a separate check at `/health/instance`.
 

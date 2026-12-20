@@ -15,6 +15,7 @@ from tests.conftest import BASE_URL
         {"text": "ok\n"},
         {"json": {"status": "ok", "instance_id": "test"}},
         {"json": {"status": "ok", "success": True, "error": None}},
+        {"json": {"status": "ok", "error": ""}},
         {"status_code": 204},
         {"content": b""},
         {"content": b"null", "headers": {"content-type": "application/json"}},
