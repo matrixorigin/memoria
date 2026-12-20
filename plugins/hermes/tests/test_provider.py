@@ -76,6 +76,37 @@ def test_mutations_require_exact_target_id(factory, identity, tool, args):
 
 
 @pytest.mark.parametrize(
+    ("status", "body"),
+    [(200, b'{"success":false}'), (200, b""), (207, b'{"deleted":false}'), (204, b"null")],
+)
+def test_forget_requires_no_content_receipt(factory, monkeypatch, status, body):
+    make, server = factory
+    p = make()
+    saved = call(p, "store", content="original")["result"]
+    assert p.prefetch("remember original") and p._cache
+    original = type(server).__call__
+    deletes = []
+
+    def respond(self, request):
+        if request.method == "DELETE":
+            deletes.append(request.url.path)
+            return httpx.Response(status, content=body)
+        return original(self, request)
+
+    monkeypatch.setattr(type(server), "__call__", respond)
+    result = call(p, "forget", memory_id=saved["memory_id"])
+
+    assert result == {
+        "success": False,
+        "error": "invalid_delete_response",
+        "result_unknown": True,
+        "retry_automatically": False,
+    }
+    assert deletes == ["/v1/memories/" + saved["memory_id"]]
+    assert not p._cache
+
+
+@pytest.mark.parametrize(
     "args", [{"subject_id": "other", "query": "q"}, {"query": "q", "top_k": True}, {"query": ""}]
 )
 def test_model_cannot_change_identity_or_send_invalid_args(factory, args):
