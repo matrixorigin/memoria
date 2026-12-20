@@ -171,13 +171,13 @@ def _context(rows: list, budget: int) -> tuple[str, int]:
     return (excerpt, 1) if excerpt else ("", 0)
 
 
-def _search_json(rows: list) -> str:
+def _search_json(rows: list, *, fewer_hits: bool = False) -> str:
     """Bound search hits independently so one large record cannot hide later IDs."""
 
     def encode(value, **extra):
         return json.dumps({"success": True, "result": value, **extra}, ensure_ascii=False)
 
-    encoded = encode(rows)
+    encoded = encode(rows, truncated=True) if fewer_hits else encode(rows)
     if len(encoded) <= 30000:
         return encoded
     # Reserve an equal serialized share for every hit, including JSON separators.
@@ -369,18 +369,31 @@ class MemoriaMemoryProvider(MemoryProvider):
         }
 
     def _search(self, query, top_k, session_id="", *, timeout=None):
-        rows = self._read.request(
-            "POST",
-            "/v1/memories/retrieve",
-            timeout=timeout,
-            json={"query": query, "top_k": top_k, **self._scope(session_id)},
-        )
+        scope = self._scope(session_id)
+
+        def retrieve(limit):
+            return self._read.request(
+                "POST",
+                "/v1/memories/retrieve",
+                timeout=timeout,
+                json={"query": query, "top_k": limit, **scope},
+            )
+
+        fewer_hits = False
+        try:
+            rows = retrieve(top_k)
+        except APIError as exc:
+            # The HTTP cap applies before tool or context formatting can trim the hits.
+            if exc.code != "response_too_large" or top_k == 1:
+                raise
+            rows = retrieve(1)
+            fewer_hits = True
         if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
             raise APIError("invalid_response")
         # Check returned subjects too: fail closed on an outdated/misconfigured backend.
         if any(r.get("subject_id") != self._subject for r in rows):
             raise APIError("subject_scope_mismatch")
-        return rows
+        return rows, fewer_hits
 
     def _cache_key(self, query, session_id):
         return (self._subject, self._cfg.branch, session_id or self._session, query)
@@ -404,7 +417,7 @@ class MemoriaMemoryProvider(MemoryProvider):
                 rows = cached[1]
             else:
                 # MemoryManager executes this on its bounded external-provider thread.
-                rows = self._search(
+                rows, _ = self._search(
                     query, self._cfg.top_k, session_id, timeout=self._cfg.recall_timeout
                 )
                 with self._lock:
@@ -444,7 +457,7 @@ class MemoriaMemoryProvider(MemoryProvider):
 
         def warm():
             try:
-                rows = self._search(
+                rows, _ = self._search(
                     query, self._cfg.top_k, cache_key[2], timeout=self._cfg.recall_timeout
                 )
                 with self._lock:
@@ -619,9 +632,10 @@ class MemoriaMemoryProvider(MemoryProvider):
                 raise ValueError("external_write_paused_by_context_or_memory_write_approval")
             scope = self._scope(kwargs.get("session_id", ""))
             if tool_name == "memoria_search":
-                result = self._search(
+                rows, fewer_hits = self._search(
                     args["query"], args.get("top_k", self._cfg.top_k), scope["session_id"]
                 )
+                return _search_json(rows, fewer_hits=fewer_hits)
             elif tool_name == "memoria_profile":
                 # Listing profile records lets us verify subjects, unlike a plain aggregate string.
                 params = {
@@ -693,8 +707,6 @@ class MemoriaMemoryProvider(MemoryProvider):
                 self._invalidate_cache()
             if tool_name == "memoria_profile":
                 return _profile_json(result, request_cursor=args.get("cursor"))
-            if tool_name == "memoria_search":
-                return _search_json(result)
             if tool_name in {"memoria_store", "memoria_update"}:
                 # Always return a bounded receipt, below the tested host's
                 # 1,500-char preview as well as its 8,000-char per-result floor.
