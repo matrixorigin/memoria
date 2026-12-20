@@ -16,12 +16,13 @@ Top-level helpers:
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import httpx
 
 from ._http import _DEFAULT_MAX_RETRIES, _DEFAULT_TIMEOUT, _build_headers, _HttpTransport
-from .exceptions import MemoriaAPIError, MemoriaConnectionError
+from .exceptions import MemoriaAPIError, MemoriaConnectionError, MemoriaValidationError
 from .models import ObserveResult
 from .resources.branches import AsyncBranchesResource, BranchesResource
 from .resources.governance import AsyncGovernanceResource, GovernanceResource
@@ -32,6 +33,21 @@ from .resources.snapshots import AsyncSnapshotsResource, SnapshotsResource
 
 def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None}
+
+
+def _observe_exclusions(ids: list[str]) -> list[str]:
+    # Snapshot the IDs once so a connection retry sends the values we checked.
+    if not isinstance(ids, (list, tuple)):
+        raise MemoriaValidationError("exclude_memory_ids must be an array of memory IDs")
+    snapshot = list(ids)
+    if not 1 <= len(snapshot) <= 100:
+        raise MemoriaValidationError("exclude_memory_ids must contain 1 to 100 IDs")
+    for memory_id in snapshot:
+        if not isinstance(memory_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", memory_id):
+            raise MemoriaValidationError(
+                "exclude_memory_ids entries must be 1 to 200 ASCII letters, digits, '_' or '-'"
+            )
+    return snapshot
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +157,7 @@ class MemoriaClient(_HttpTransport):
         body = _strip_none(
             {
                 "messages": messages,
-                "exclude_memory_ids": exclude_memory_ids,
+                "exclude_memory_ids": _observe_exclusions(exclude_memory_ids),
                 "session_id": session_id,
                 "subject_id": subject_id,
                 "branch": branch,
@@ -258,7 +274,7 @@ class AsyncMemoriaClient(_HttpTransport):
         body = _strip_none(
             {
                 "messages": messages,
-                "exclude_memory_ids": exclude_memory_ids,
+                "exclude_memory_ids": _observe_exclusions(exclude_memory_ids),
                 "session_id": session_id,
                 "subject_id": subject_id,
                 "branch": branch,

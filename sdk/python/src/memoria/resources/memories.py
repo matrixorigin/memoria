@@ -38,6 +38,29 @@ def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None}
 
 
+def _validate_write_branch(branch: object) -> None:
+    # The API trims names and treats blanks as omitted. That can silently
+    # redirect a write, even by ID when two branches share the same memory.
+    if branch is not None and (
+        not isinstance(branch, str) or not branch or branch != branch.strip()
+    ):
+        raise MemoriaValidationError(
+            "branch must be a non-empty string without surrounding whitespace or None"
+        )
+
+
+def _validate_batch_write_fields(items: list[dict[str, Any]], branch: str | None) -> None:
+    # Match the API's validate_batch_write_fields, including its field order.
+    # A JSON null is equivalent to omission. Zero and empty strings are explicit.
+    for field in ("idempotency_key", "observed_at", "initial_confidence"):
+        if any(isinstance(item, dict) and item.get(field) is not None for item in items):
+            raise MemoriaValidationError(f"store_batch: {field} requires memories.store()")
+    _validate_write_branch(branch)
+    for item in items:
+        if isinstance(item, dict):
+            _validate_write_branch(item.get("branch"))
+
+
 def _parse_memory_list(data: Any, expected_count: int) -> builtins.list[Memory]:
     """Parse a batch-store response, which must be a JSON array of memories."""
     if not isinstance(data, list):
@@ -61,24 +84,18 @@ def _memory_path(memory_id: str, suffix: str = "") -> str:
     return f"/v1/memories/{encoded}{suffix}"
 
 
-def _validate_memory_id_branch(branch: str | None) -> None:
-    # The API trims explicit branch selectors and uses the active branch for
-    # blanks. The same ID can exist on both branches after a fork.
-    if branch is not None and (
-        not isinstance(branch, str) or not branch or branch != branch.strip()
-    ):
-        raise MemoriaValidationError(
-            "branch must be a non-empty string without surrounding whitespace "
-            "or None for the active branch"
-        )
-
-
-def _validate_list_page(limit: int, cursor: str | None) -> None:
+def _list_params(limit: int, cursor: str | None, **filters: str | None) -> dict[str, Any]:
     if type(limit) is not int:
         raise MemoriaValidationError("list: limit must be an integer")
     if limit < 1 or limit > 500:
         raise MemoriaValidationError("list: limit must be between 1 and 500")
     _validate_memory_cursor(cursor, "list")
+    # A blank filter can disappear during server normalization. HTTPX also
+    # drops empty sequences, turning an explicit selector into an omitted one.
+    for name, value in filters.items():
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise MemoriaValidationError(f"list: {name} must be a non-empty string when provided")
+    return _strip_none({"limit": limit, "cursor": cursor, **filters})
 
 
 def _validate_memory_cursor(cursor: str | None, operation: str) -> None:
@@ -297,6 +314,11 @@ def _normalize_fulltext_memory_types(
     return normalized or None
 
 
+def _validate_top_k(top_k: int, operation: str) -> None:
+    if type(top_k) is not int or not 1 <= top_k <= 100:
+        raise MemoriaValidationError(f"{operation}: top_k must be an integer between 1 and 100")
+
+
 def _validate_fulltext_search(
     query: str,
     extra_metadata_filter: dict[str, Any] | None,
@@ -324,9 +346,11 @@ def _validate_fulltext_search(
         raise MemoriaValidationError(
             f"fulltext_search: query must not exceed {_FULLTEXT_QUERY_MAX_BYTES} bytes"
         )
-    if not query or not any(char.isalnum() or char == "_" for char in query):
+    # Storage drops ASCII underlines. Preserve non-ASCII queries with underscores
+    # for the server because Rust recognizes more alphabetic characters than Python.
+    if not any(char.isalnum() for char in query) and (query.isascii() or "_" not in query):
         raise MemoriaValidationError(
-            "fulltext_search: query must contain at least one Unicode letter, number, or underscore"
+            "fulltext_search: query must contain at least one Unicode letter or number"
         )
     for name, value in [
         ("subject_id", subject_id),
@@ -345,12 +369,38 @@ def _validate_fulltext_search(
     return _normalize_fulltext_memory_types(memory_types)
 
 
+def _validate_correction_filters(
+    subject_id: str | None,
+    memory_types: list[str] | None,
+) -> None:
+    # The server drops blank filters before picking a single memory to overwrite.
+    # An explicit [] already means unrestricted types, just like omission.
+    if isinstance(subject_id, str) and not subject_id.strip():
+        raise MemoriaValidationError("correct_by_query: subject_id must not be blank")
+    if (
+        isinstance(memory_types, (list, tuple))
+        and memory_types
+        and all(isinstance(value, str) and not value.strip() for value in memory_types)
+    ):
+        raise MemoriaValidationError("correct_by_query: memory_types must not be all blank")
+
+
 def _validate_purge_selectors(
     memory_ids: list[str] | None,
     topic: str | None,
     session_id: str | None,
     memory_types: list[str] | None,
+    branch: str | None,
 ) -> None:
+    # The API trims these selectors and resolves a blank branch to the active
+    # one. Never let that redirect a purge to a different set of memories.
+    for field, value in (("branch", branch), ("topic", topic), ("session_id", session_id)):
+        if value is not None and (
+            not isinstance(value, str) or not value or value != value.strip()
+        ):
+            raise MemoriaValidationError(
+                f"purge: {field} must be a non-empty string without surrounding whitespace"
+            )
     if memory_ids is None and topic is None and session_id is None:
         raise MemoriaValidationError(
             "purge: must specify at least one of memory_ids, topic, or session_id"
@@ -363,6 +413,16 @@ def _validate_purge_selectors(
         )
     if memory_types and session_id is None:
         raise MemoriaValidationError("purge: memory_types requires session_id")
+
+
+def _validate_store_confidence(value: float | None) -> None:
+    # Match the service's probability range before JSON encoding can fail on NaN or infinity.
+    if value is not None and (
+        isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1
+    ):
+        raise MemoriaValidationError(
+            "store: initial_confidence must be a finite number between 0 and 1"
+        )
 
 
 def _replay_safe_store(idempotency_key: str | None, branch: str | None) -> bool | None:
@@ -410,6 +470,7 @@ class MemoriesResource:
         second memory. Without an explicit branch a keyed store follows the
         normal (non-replaying) write policy.
         """
+        _validate_store_confidence(initial_confidence)
         body = _strip_none(
             {
                 "content": content,
@@ -440,6 +501,7 @@ class MemoriesResource:
         expected_count = len(items)
         if expected_count > 100:
             raise MemoriaValidationError("store_batch: items must not exceed 100")
+        _validate_batch_write_fields(items, branch)
         # Server field name is "memories", not "items"
         body: dict[str, Any] = {"memories": items}
         if branch is not None:
@@ -463,6 +525,7 @@ class MemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("retrieve: session_scope requires session_id")
+        _validate_top_k(top_k, "retrieve")
         body = _strip_none(
             {
                 "query": query,
@@ -492,6 +555,7 @@ class MemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("search: session_scope requires session_id")
+        _validate_top_k(top_k, "search")
         body = _strip_none(
             {
                 "query": query,
@@ -563,17 +627,14 @@ class MemoriesResource:
         trust_tier: str | None = None,
         branch: str | None = None,
     ) -> MemoryPage:
-        _validate_list_page(limit, cursor)
-        params = _strip_none(
-            {
-                "limit": limit,
-                "cursor": cursor,
-                "memory_type": memory_type,
-                "session_id": session_id,
-                "subject_id": subject_id,
-                "trust_tier": trust_tier,
-                "branch": branch,
-            }
+        params = _list_params(
+            limit,
+            cursor,
+            memory_type=memory_type,
+            session_id=session_id,
+            subject_id=subject_id,
+            trust_tier=trust_tier,
+            branch=branch,
         )
         data = self._client._request("GET", "/v1/memories", params=params)
         return MemoryPage.from_dict(data)
@@ -626,7 +687,7 @@ class MemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> Memory:
-        _validate_memory_id_branch(branch)
+        _validate_write_branch(branch)
         body = _strip_none({"new_content": new_content, "reason": reason, "branch": branch})
         # PUT, but not idempotent: the server mints a replacement record and
         # supersedes the original, so a replay 404s or creates a second one.
@@ -649,6 +710,7 @@ class MemoriesResource:
     ) -> Memory:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("correct_by_query: session_scope requires session_id")
+        _validate_correction_filters(subject_id, memory_types)
         body = _strip_none(
             {
                 "query": query,
@@ -673,7 +735,7 @@ class MemoriesResource:
     ) -> None:
         # A retry may follow an active-branch change or delete a restored memory.
         # Only pre-send failures are safe to retry without explicit opt-in.
-        _validate_memory_id_branch(branch)
+        _validate_write_branch(branch)
         params = _strip_none({"reason": reason, "branch": branch})
         self._client._request("DELETE", _memory_path(id), params=params, idempotent=False)
 
@@ -687,7 +749,8 @@ class MemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> PurgeResult:
-        _validate_purge_selectors(memory_ids, topic, session_id, memory_types)
+        """Purge an exact scope. Omit branch to use the active branch."""
+        _validate_purge_selectors(memory_ids, topic, session_id, memory_types, branch)
         body = _strip_none(
             {
                 "memory_ids": memory_ids,
@@ -736,6 +799,7 @@ class AsyncMemoriesResource:
         automatic replay requires both ``idempotency_key`` and an explicit,
         non-blank ``branch``.
         """
+        _validate_store_confidence(initial_confidence)
         body = _strip_none(
             {
                 "content": content,
@@ -766,6 +830,7 @@ class AsyncMemoriesResource:
         expected_count = len(items)
         if expected_count > 100:
             raise MemoriaValidationError("store_batch: items must not exceed 100")
+        _validate_batch_write_fields(items, branch)
         # Server field name is "memories", not "items"
         body: dict[str, Any] = {"memories": items}
         if branch is not None:
@@ -789,6 +854,7 @@ class AsyncMemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("retrieve: session_scope requires session_id")
+        _validate_top_k(top_k, "retrieve")
         body = _strip_none(
             {
                 "query": query,
@@ -818,6 +884,7 @@ class AsyncMemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("search: session_scope requires session_id")
+        _validate_top_k(top_k, "search")
         body = _strip_none(
             {
                 "query": query,
@@ -889,17 +956,14 @@ class AsyncMemoriesResource:
         trust_tier: str | None = None,
         branch: str | None = None,
     ) -> MemoryPage:
-        _validate_list_page(limit, cursor)
-        params = _strip_none(
-            {
-                "limit": limit,
-                "cursor": cursor,
-                "memory_type": memory_type,
-                "session_id": session_id,
-                "subject_id": subject_id,
-                "trust_tier": trust_tier,
-                "branch": branch,
-            }
+        params = _list_params(
+            limit,
+            cursor,
+            memory_type=memory_type,
+            session_id=session_id,
+            subject_id=subject_id,
+            trust_tier=trust_tier,
+            branch=branch,
         )
         data = await self._client._arequest("GET", "/v1/memories", params=params)
         return MemoryPage.from_dict(data)
@@ -952,7 +1016,7 @@ class AsyncMemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> Memory:
-        _validate_memory_id_branch(branch)
+        _validate_write_branch(branch)
         body = _strip_none({"new_content": new_content, "reason": reason, "branch": branch})
         # PUT, but not idempotent — see the sync path.
         data = await self._client._arequest(
@@ -974,6 +1038,7 @@ class AsyncMemoriesResource:
     ) -> Memory:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("correct_by_query: session_scope requires session_id")
+        _validate_correction_filters(subject_id, memory_types)
         body = _strip_none(
             {
                 "query": query,
@@ -998,7 +1063,7 @@ class AsyncMemoriesResource:
     ) -> None:
         # A retry may follow an active-branch change or delete a restored memory.
         # Only pre-send failures are safe to retry without explicit opt-in.
-        _validate_memory_id_branch(branch)
+        _validate_write_branch(branch)
         params = _strip_none({"reason": reason, "branch": branch})
         await self._client._arequest(
             "DELETE", _memory_path(id), params=params, idempotent=False
@@ -1014,7 +1079,8 @@ class AsyncMemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> PurgeResult:
-        _validate_purge_selectors(memory_ids, topic, session_id, memory_types)
+        """Purge an exact scope. Omit branch to use the active branch."""
+        _validate_purge_selectors(memory_ids, topic, session_id, memory_types, branch)
         body = _strip_none(
             {
                 "memory_ids": memory_ids,

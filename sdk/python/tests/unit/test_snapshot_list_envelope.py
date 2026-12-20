@@ -39,6 +39,7 @@ BAD = [
     {"snapshots": {"name": "not a list"}},
     {"snapshots": [{"name": "fine"}, {"id": "missing-name"}]},
     {"snapshots": [{"name": 123}]},
+    {"snapshots": [{"name": "valid"}, {"name": " \t"}]},
     "not a snapshot list",
 ]
 
