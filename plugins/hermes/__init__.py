@@ -340,8 +340,11 @@ class MemoriaMemoryProvider(MemoryProvider):
             self._ready = True
             cleanup.pop_all()
 
-    def _invalidate_cache(self):
+    def _invalidate_cache(self, *, new_session_id=None):
         with self._lock:
+            if new_session_id is not None:
+                self._session = new_session_id
+                self._last_recall = None
             self._generation += 1
             self._cache.clear()
 
@@ -395,10 +398,12 @@ class MemoriaMemoryProvider(MemoryProvider):
             or is_trivial_prompt(query)
         ):
             return ""
-        cache_key = self._cache_key(query, session_id)
         try:
             with self._lock:
                 generation = self._generation
+                # Pin the request and its cache entry to the same session and generation.
+                cache_key = self._cache_key(query, session_id)
+                session_id = cache_key[2]
                 cached = self._cache.get(cache_key)
             if cached and time.monotonic() - cached[0] < 30:
                 rows = cached[1]
@@ -434,8 +439,8 @@ class MemoriaMemoryProvider(MemoryProvider):
             or is_trivial_prompt(query)
         ):
             return
-        cache_key = self._cache_key(query, session_id)
         with self._lock:
+            cache_key = self._cache_key(query, session_id)
             # Bound concurrent jobs and pin identity/session before starting the worker.
             if cache_key in self._warming or len(self._warming) >= 2:
                 return
@@ -467,9 +472,7 @@ class MemoriaMemoryProvider(MemoryProvider):
         return self._last_recall
 
     def on_session_switch(self, new_session_id: str, **kwargs):
-        self._session = new_session_id
-        self._last_recall = None
-        self._invalidate_cache()
+        self._invalidate_cache(new_session_id=new_session_id)
 
     def sync_turn(
         self, user_content, assistant_content, *, session_id="", messages=None, turn_author=None
