@@ -44,6 +44,37 @@ def test_delete_bulk_names(httpx_mock: HTTPXMock, client: MemoriaClient) -> None
     client.snapshots.delete(names=["snap-1", "snap-2"])
 
 
+@pytest.mark.parametrize("names", ["jan,feb", {"jan": True}, ["jan", None], [42, "feb"]])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_delete_rejects_malformed_names_before_dispatch(
+    sync_client, async_client, httpx_mock, names, asynchronous
+):
+    httpx_mock.add_response(is_optional=True, json={"result": "ok"})
+    with pytest.raises(MemoriaValidationError, match="names"):
+        if asynchronous:
+            await async_client.snapshots.delete(names=names)
+        else:
+            sync_client.snapshots.delete(names=names)
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize("names", [[], ["jan,feb"]])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_delete_preserves_explicit_name_array(
+    sync_client, async_client, httpx_mock, names, asynchronous
+):
+    httpx_mock.add_response(
+        method="POST",
+        url=f"{BASE_URL}/v1/snapshots/delete",
+        match_json={"names": names},
+        json={"result": "ok"},
+    )
+    if asynchronous:
+        await async_client.snapshots.delete(names=names)
+    else:
+        sync_client.snapshots.delete(names=names)
+
+
 def test_delete_prefix(httpx_mock: HTTPXMock, client: MemoriaClient) -> None:
     httpx_mock.add_response(status_code=200, json={"deleted": 5})
     client.snapshots.delete(prefix="pre_")
@@ -153,3 +184,16 @@ async def test_async_create_rejects_invalid_memory_count(httpx_mock: HTTPXMock) 
     async with AsyncMemoriaClient(base_url=BASE_URL, api_key=API_KEY) as client:
         with pytest.raises(MemoriaResponseError, match="memory_count"):
             await client.snapshots.create("backup")
+
+
+@pytest.mark.parametrize("description", [False, 42, [], {}])
+def test_invalid_snapshot_description(httpx_mock, client, description):
+    httpx_mock.add_response(json={"name": "snap-1", "description": description})
+    with pytest.raises(MemoriaResponseError, match="description"):
+        client.snapshots.create("snap-1")
+
+
+async def test_async_invalid_snapshot_list_description(httpx_mock, async_client):
+    httpx_mock.add_response(json={"snapshots": [{"name": "snap-1", "description": []}]})
+    with pytest.raises(MemoriaResponseError, match="description"):
+        await async_client.snapshots.list()

@@ -11,6 +11,7 @@ from memoria.exceptions import (
     MemoriaConnectionError,
     MemoriaServerError,
     MemoriaUnprocessableError,
+    MemoriaValidationError,
 )
 from tests.conftest import API_KEY, BASE_URL, MEMORY_STUB
 
@@ -175,6 +176,28 @@ def test_pick_retries_only_previews(invoke, dry_run):
         assert delays == [0.5]
 
 
+@pytest.mark.parametrize("mode", ["candidate", "candidates ", "CANDIDATES", "", None, False, []])
+def test_reflect_rejects_invalid_mode_before_dispatch(invoke, mode):
+    call, delays = invoke
+
+    def handler(request):
+        pytest.fail(f"unexpected reflection request: {request.content!r}")
+
+    with pytest.raises(MemoriaValidationError, match="mode"):
+        call(handler, "reflect", {"mode": mode, "force": True}, resource="governance")
+    assert delays == []
+
+
+def test_reflect_omitted_mode_still_sends_auto(invoke):
+    call, _ = invoke
+
+    def handler(request):
+        assert json.loads(request.content) == {"mode": "auto"}
+        return httpx.Response(200, json={"scenes_created": 0})
+
+    assert call(handler, "reflect", {}, resource="governance").scenes_created == 0
+
+
 @pytest.mark.parametrize("mode", ["candidates", "auto", "internal"])
 @pytest.mark.parametrize(
     "fault,error_type", [(503, MemoriaServerError), (httpx.ReadTimeout, MemoriaConnectionError)]
@@ -202,3 +225,27 @@ def test_reflect_retries_only_candidate_reads(invoke, mode, fault, error_type):
             call(handler, "reflect", kwargs, resource="governance")
         assert len(requests) == 1
         assert delays == []
+
+@pytest.mark.parametrize(
+    "operation,path", [("run", "/v1/governance"), ("consolidate", "/v1/consolidate")]
+)
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize(
+    "fault,error_type", [(503, MemoriaServerError), (httpx.ReadTimeout, MemoriaConnectionError)]
+)
+def test_governance_mutations_are_not_replayed(invoke, operation, path, force, fault, error_type):
+    call, delays = invoke
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return fail(request, fault)
+
+    with pytest.raises(error_type):
+        call(handler, operation, {"force": force}, resource="governance")
+
+    assert len(requests) == 1
+    assert requests[0].method == "POST"
+    assert requests[0].url.path == path
+    assert json.loads(requests[0].content) == ({"force": True} if force else {})
+    assert delays == []

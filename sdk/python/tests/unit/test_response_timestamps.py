@@ -53,3 +53,22 @@ def test_memory_page_preserves_records_with_non_text_timestamp(sync_client, http
     assert [item.memory_id for item in page.items] == ["m1", "m2"]
     assert page.items[0].created_at is None
     assert page.items[1].created_at == datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        "2026-12-17t05:00:00.12z",
+        "2026-12-17T05:00:00.120000000z",
+        "2026-12-17t05:00:00.120000000+00:00",
+    ],
+)
+def test_rfc3339_lowercase_designators(sync_client, httpx_mock, stamp):
+    httpx_mock.add_response(json={"items": [
+        {"memory_id": "m1", "content": "text", "observed_at": stamp, "created_at": stamp},
+    ]})
+    item = sync_client.memories.list().items[0]
+    expected = datetime(2026, 12, 17, 5, 0, 0, 120000, tzinfo=timezone.utc)
+    assert item.observed_at == item.created_at == expected
+    assert Snapshot.from_dict({"name": "s", "created_at": stamp}).created_at == expected
+    assert Branch.from_dict({"name": "b", "created_at": stamp}).created_at == expected

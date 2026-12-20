@@ -27,6 +27,63 @@ def write_messages(subject, *, tool="memoria_store", success=True, memory_id="a"
     ]
 
 
+@pytest.mark.parametrize("persisted", [False, True])
+def test_successful_forget_excludes_deleted_id_from_same_turn_capture(factory, persisted):
+    from agent.memory_manager import MemoryManager
+    from tools.tool_result_storage import maybe_persist_tool_result
+
+    make, server = factory
+    p = make(auto_capture=True)
+    manager = MemoryManager(external_prefetch_timeout=1)
+    manager.add_provider(p)
+    try:
+        saved = call(p, "store", content="User likes rainy days")["result"]
+        args = {"memory_id": saved["memory_id"]}
+        raw = manager.handle_tool_call("memoria_forget", args)
+        assert json.loads(raw)["result"]["deleted"] == saved["memory_id"]
+        assert saved["memory_id"] not in server.memories
+        messages = write_messages(p._subject, tool="memoria_forget")
+        messages[0]["content"] = "Forget that I like rainy days. I now drink black coffee."
+        messages[1]["tool_calls"][0]["function"]["arguments"] = json.dumps(args)
+        messages[2]["content"] = (
+            maybe_persist_tool_result(raw, "memoria_forget", "save-1", threshold=0)
+            if persisted
+            else raw
+        )
+        messages[-1]["content"] = "I removed that preference."
+        manager.sync_all(
+            messages[0]["content"], messages[-1]["content"], session_id="s", messages=messages
+        )
+        assert manager.flush_pending(timeout=5)
+        eventually(lambda: p._outbox.counts(p._binding) == {"done": 1})
+        observes = [(path, body) for _, path, body, _ in server.calls if "/observe" in path]
+        assert len(observes) == 1
+        path, payload = observes[0]
+        assert (path, payload.get("exclude_memory_ids")) == (
+            "/v1/observe/deduplicated",
+            [saved["memory_id"]],
+        )
+        assert payload["messages"] == [messages[0], messages[-1]]
+    finally:
+        manager.shutdown_all()
+
+
+def test_forget_exclusion_requires_a_matching_current_turn_scoped_receipt():
+    messages = write_messages("subject", tool="memoria_forget")
+    receipt = {"success": True, "result": {"deleted": "old", "subject_id": "subject"}}
+    messages[2]["content"] = json.dumps(receipt)
+    assert plugin._turn_saved_ids(messages, "other") == []
+    assert plugin._turn_saved_ids(messages + [{"role": "user"}], "subject") == []
+    messages[2]["content"] = json.dumps({**receipt, "success": False})
+    assert plugin._turn_saved_ids(messages, "subject") == []
+    messages[2]["content"] = json.dumps(receipt)
+    messages[1]["tool_calls"][0]["function"]["name"] = "memoria_store"
+    assert plugin._turn_saved_ids(messages, "subject") == []
+    messages[1]["tool_calls"][0]["function"]["name"] = "memoria_forget"
+    messages[2]["tool_call_id"] = "other"
+    assert plugin._turn_saved_ids(messages, "subject") == []
+
+
 def test_successful_store_excludes_only_saved_ids_and_preserves_whole_turn(factory):
     make, server = factory
     p = make(auto_capture=True)
@@ -215,6 +272,30 @@ def test_persisted_preview_requires_a_complete_successful_scoped_receipt(factory
         wrapped += "unexpected trailing text"
     messages[2]["content"] = wrapped
     assert plugin._turn_saved_ids(messages, p._subject) == []
+
+
+@pytest.mark.parametrize("deduplicated", [False, True])
+@pytest.mark.parametrize("bad_item", [None, {}, {"memory_id": 7}, {"memory_id": "  "}])
+def test_invalid_capture_receipt_keeps_payload_for_manual_recovery(factory, deduplicated, bad_item):
+    make, server = factory
+    p = make(auto_capture=True)
+    server.observe_handler = lambda request, body: httpx.Response(
+        200, json={"memories": [{"memory_id": "saved"}, bad_item]}
+    )
+    messages = write_messages(p._subject) if deduplicated else []
+    p.sync_turn("remember", "okay", messages=messages)
+    eventually(lambda: p._outbox.counts(p._binding) in ({"done": 1}, {"uncertain": 1}))
+    p.shutdown()
+    with p._outbox.db() as db:
+        row = db.execute("SELECT state, error, payload FROM events").fetchone()
+        assert row["state"] == "uncertain"
+        assert row["error"] == "invalid_observe_response"
+        assert json.loads(row["payload"]) == server.calls[0][2]
+    restored = make(home=p._home, auto_capture=True)
+    restored.sync_turn("remember", "okay", messages=messages)
+    assert restored._outbox.counts(restored._binding) == {"uncertain": 1}
+    expected_path = "/v1/observe/deduplicated" if deduplicated else "/v1/observe"
+    assert [path for _, path, _, _ in server.calls] == [expected_path]
 
 
 def test_old_server_rejection_never_falls_back_to_plain_observe(factory):

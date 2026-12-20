@@ -8,7 +8,7 @@ from tests.conftest import MEMORY_STUB
 INVALID_PAGES = [{}, {"items": {}}, {"items": ""}, {"items": None}, [], "oops", 42]
 INVALID_PAGES += [
     {"items": [MEMORY_STUB], "next_cursor": cursor}
-    for cursor in [False, True, 0, 1, 1.5, [], {}, ""]
+    for cursor in [False, True, 0, 1, 1.5, [], {}, "", "abc", "g" * 32, "０" * 32]
 ]
 
 

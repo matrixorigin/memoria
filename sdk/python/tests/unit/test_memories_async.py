@@ -109,6 +109,16 @@ async def test_fulltext_search(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["____", " ___ !@ "])
+async def test_fulltext_search_rejects_empty_token_query(
+    httpx_mock: HTTPXMock, client: AsyncMemoriaClient, query: str
+) -> None:
+    with pytest.raises(MemoriaValidationError, match="query"):
+        await client.memories.fulltext_search(query)
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.asyncio
 async def test_fulltext_search_rejects_invalid_runtime_types(
     client: AsyncMemoriaClient,
 ) -> None:

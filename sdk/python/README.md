@@ -95,6 +95,9 @@ mem = client.memories.store(content="...", memory_type="semantic")
 # Batch store (max 100 items, max 32 KiB per item)
 mems = client.memories.store_batch([{"content": "a"}, {"content": "b"}])
 
+# Both sync and async retrieve/search require an integer top_k from 1 to 100.
+# Omit it to use 5 for retrieve or 10 for search. Invalid values raise
+# MemoriaValidationError before the request is sent.
 # Retrieve (hybrid vector + fulltext)
 result = client.memories.retrieve(query="...", top_k=5)
 
@@ -169,6 +172,16 @@ client.branches.apply("experiment-1", adds=["mem_id_1"])
 client.branches.pick("experiment-1", selector={"type": "key_list", "keys": ["mem_id_1"]})
 client.branches.delete("experiment-1")
 ```
+
+### profile
+
+```python
+profile = client.profile.me(subject_id="customer/a", branch="release")
+```
+
+Omit either filter or pass `None` to use the server default. Both sync and
+async clients raise `MemoriaValidationError` before sending a request if a
+supplied filter is blank or is not a string.
 
 ### governance
 

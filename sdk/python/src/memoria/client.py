@@ -16,12 +16,18 @@ Top-level helpers:
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import httpx
 
 from ._http import _DEFAULT_MAX_RETRIES, _DEFAULT_TIMEOUT, _build_headers, _HttpTransport
-from .exceptions import MemoriaAPIError, MemoriaConnectionError, MemoriaResponseError
+from .exceptions import (
+    MemoriaAPIError,
+    MemoriaConnectionError,
+    MemoriaResponseError,
+    MemoriaValidationError,
+)
 from .models import ObserveResult
 from .resources.branches import AsyncBranchesResource, BranchesResource
 from .resources.governance import AsyncGovernanceResource, GovernanceResource
@@ -34,10 +40,27 @@ def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None}
 
 
+def _observe_exclusions(ids: list[str]) -> list[str]:
+    # Snapshot the IDs once so a connection retry sends the values we checked.
+    if not isinstance(ids, (list, tuple)):
+        raise MemoriaValidationError("exclude_memory_ids must be an array of memory IDs")
+    snapshot = list(ids)
+    if not 1 <= len(snapshot) <= 100:
+        raise MemoriaValidationError("exclude_memory_ids must contain 1 to 100 IDs")
+    for memory_id in snapshot:
+        if not isinstance(memory_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", memory_id):
+            raise MemoriaValidationError(
+                "exclude_memory_ids entries must be 1 to 200 ASCII letters, digits, '_' or '-'"
+            )
+    return snapshot
+
+
 def _check_health_response(data: Any) -> bool:
     # Preserve the existing empty-success contract (204, empty 200 or JSON null).
     if data is None:
         return True
+    if isinstance(data, dict) and (data.get("success") is False or data.get("error")):
+        raise MemoriaResponseError("Invalid health response: explicit failure")
     # A proxy can serve its own HTML page with HTTP 200 on an unknown route.
     status = data.get("status") if isinstance(data, dict) else data
     if not isinstance(status, str) or status.strip().lower() != "ok":
@@ -153,7 +176,7 @@ class MemoriaClient(_HttpTransport):
         body = _strip_none(
             {
                 "messages": messages,
-                "exclude_memory_ids": exclude_memory_ids,
+                "exclude_memory_ids": _observe_exclusions(exclude_memory_ids),
                 "session_id": session_id,
                 "subject_id": subject_id,
                 "branch": branch,
@@ -271,7 +294,7 @@ class AsyncMemoriaClient(_HttpTransport):
         body = _strip_none(
             {
                 "messages": messages,
-                "exclude_memory_ids": exclude_memory_ids,
+                "exclude_memory_ids": _observe_exclusions(exclude_memory_ids),
                 "session_id": session_id,
                 "subject_id": subject_id,
                 "branch": branch,

@@ -14,6 +14,7 @@ from tests.conftest import BASE_URL
         {"text": "ok"},
         {"text": "ok\n"},
         {"json": {"status": "ok", "instance_id": "test"}},
+        {"json": {"status": "ok", "success": True, "error": None}},
         {"status_code": 204},
         {"content": b""},
         {"content": b"null", "headers": {"content-type": "application/json"}},
@@ -33,6 +34,10 @@ async def test_ping_accepts_health_acknowledgement(
     [
         {"text": "<html>Welcome</html>"},
         {"json": {"error": "unavailable"}},
+        {"json": {"status": "ok", "success": False}},
+        {"json": {"status": "ok", "error": "unavailable"}},
+        {"json": {"status": "ok", "success": False, "error": "unavailable"}},
+        {"json": {"status": "ok", "success": True, "error": {"code": "degraded"}}},
         {"json": {"status": "error"}},
         {"json": {"status": True}},
         {"json": ["ok"]},

@@ -131,3 +131,23 @@ def test_reflect_rejects_non_array_candidates(httpx_mock, client, candidates):
     httpx_mock.add_response(json={"candidates": candidates})
     with pytest.raises(MemoriaResponseError, match="candidates"):
         client.governance.reflect(mode="candidates")
+
+
+@pytest.mark.parametrize("status", [True, 0, [], {"state": "done"}, "", "  "])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_consolidate_rejects_unusable_status(
+    sync_client, async_client, httpx_mock, status, asynchronous
+):
+    httpx_mock.add_response(json={"status": status})
+    with pytest.raises(MemoriaResponseError, match="status"):
+        if asynchronous:
+            await async_client.governance.consolidate()
+        else:
+            sync_client.governance.consolidate()
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("status", [None, "future-status"])
+def test_consolidate_preserves_optional_status(sync_client, httpx_mock, status):
+    httpx_mock.add_response(json={"status": status})
+    assert sync_client.governance.consolidate().status == status

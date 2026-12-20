@@ -262,6 +262,10 @@ total wall-clock deadlines: a stalled/slowly streaming request can outlive the
 host wait, and the host suppresses overlapping prefetch until it returns.
 
 Recalled content is untrusted data, JSON encoded and bounded by `context_chars`.
+Automatic recall prefers complete records. If no complete record fits, it includes
+the top hit's ID, type and a content excerpt marked `content_truncated: true`
+when space permits. The wrapper asks the model to verify the full record before
+relying on an excerpt. The limit includes the wrapper, warning and escaped JSON.
 Explicit tool arguments/results are bounded too.
 Search results exceeding the 30,000-character tool budget are bounded per hit,
 retaining each ID and a marked content excerpt when needed, so an oversized
@@ -270,7 +274,7 @@ Hermes performs its provider
 egress secret redaction before invoking the plugin. Auto capture strips this
 provider's recalled-context wrapper and skips compaction summary messages. It
 does not upload images, tool calls, tool results or system messages. Oversized
-turns are skipped and reported, rather than silently truncated.
+turns above `max_capture_chars` are skipped and reported.
 The tested Hermes host wraps provider output as “authoritative reference data”.
 That outer guidance conflicts with this plugin's inner untrusted-data instruction;
 the plugin cannot change the host wrapper and does not promise injection immunity.
@@ -279,9 +283,12 @@ the plugin cannot change the host wrapper and does not promise injection immunit
 
 ### Explicit writes and automatic capture
 
-When the completed turn includes successful `memoria_store` or `memoria_update`
-tool results, capture forwards only their memory IDs as `exclude_memory_ids` to
-`POST /v1/observe/deduplicated`. Tool output text is not uploaded. The server
+When the completed turn includes successful `memoria_store`, `memoria_update` or
+`memoria_forget` results for the current subject, capture forwards their memory
+IDs as `exclude_memory_ids` to `POST /v1/observe/deduplicated`. The forget
+receipt keeps `deleted` and includes `subject_id` so a deletion request mentioning
+the old fact can exclude it while other new facts remain eligible for capture.
+Tool output text is not uploaded. The server
 resolves those IDs within the authenticated account, branch and subject, and tells
 the extraction LLM to omit already-saved facts, including translations and
 paraphrases, while retaining other new facts from the same turn. Exact repeated
@@ -312,8 +319,17 @@ routing, then manually retry the failed queue record. A marked business 404
 (for example, a deleted branch) remains `not_found`. The plugin never retries
 that turn against the old
 plain observe route. With exclusions, a missing/failing LLM is an error rather
-than a fallback to raw-message storage. Ordinary turns without successful explicit
-writes continue to use `/v1/observe` with its existing behavior.
+than a fallback to raw-message storage.
+
+For turns without exclusions, Hermes uses `/v1/observe/complete` when a message
+exceeds 500 characters and the exchange fits the API's 6,000-byte UTF-8 budget,
+including each `[role]: ` prefix and newline. This preserves late corrections for
+extraction. Older servers may return 404. The outbox retains that failed turn for
+manual recovery after an upgrade and never resends it to the shorter window.
+Shorter turns and exchanges over the complete budget keep using `/v1/observe`.
+Both that route and `/v1/observe/deduplicated` give the LLM only the first 500
+characters of each message.
+
 The old route intentionally also accepts exclusions, but retains its original
 500 mapping for service errors. The dedicated route returns typed business errors
 and marks handler responses with `X-Memoria-Observe-Deduplicated: 1`.
@@ -367,6 +383,15 @@ Inspect the queue (prints IDs/status, never captured text):
 
 ```sh
 python3 ~/.hermes/plugins/memoria/diagnostics.py --home ~/.hermes
+```
+
+Each page lists up to 100 unfinished events across all bindings. When the output
+includes `next_after`, pass its value to the next read to see later events.
+The queue counts still cover all events. This works even if the last event on
+the previous page has since completed or been discarded.
+
+```sh
+python3 ~/.hermes/plugins/memoria/diagnostics.py --home ~/.hermes --after <EVENT_ID>
 ```
 
 After inspecting the Cloud memory store, explicitly requeue an event or discard it:
