@@ -359,7 +359,7 @@ export class MemoriaClient {
       session_id: params.sessionId ?? null,
       ...receipt,
     });
-    this.cacheMemories(params.userId, [record], generation);
+    this.cacheAfterDedup(params.userId, [record], generation);
     return record;
   }
 
@@ -702,8 +702,23 @@ export class MemoriaClient {
           .filter((entry): entry is Record<string, unknown> => Boolean(entry))
           .map((entry) => normalizeMemoryRecord(entry))
       : [];
-    this.cacheMemories(params.userId, memories, generation);
+    this.cacheAfterDedup(params.userId, memories, generation);
     return memories;
+  }
+
+  private cacheAfterDedup(userId: string, records: MemoriaMemoryRecord[], generation: number) {
+    if (records.length === 0) return;
+    const unchanged = generation === this.currentGeneration(userId);
+    // Store and observe can supersede an ID absent from the receipt. All
+    // sessions on this client use the same API key, including pending reads.
+    this.memoryCache.clear();
+    for (const id of this.sessions.keys()) {
+      this.bumpGeneration(id);
+    }
+    // An observation can itself supersede an earlier candidate in the batch.
+    if (unchanged && records.length === 1) {
+      this.cacheMemories(userId, records, this.currentGeneration(userId));
+    }
   }
 
   async createSnapshot(params: {

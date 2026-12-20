@@ -252,6 +252,71 @@ describe("memory cache invalidation", () => {
     }
   });
 
+  for (const action of ["store", "observe"]) {
+    it(`${action} revalidates superseded IDs and caches the single replacement`, async () => {
+      const f = mockFetch();
+      const c = new MemoriaClient(buildApiConfig());
+      try {
+        await cacheM1(c, f);
+        await cacheM1(c, f, "alias");
+        const replacement = { ...MEMORY, memory_id: "m2", content: "new content" };
+        if (action === "store") {
+          f.respondWith(201, replacement);
+          await c.storeMemory({ userId: "u", content: replacement.content, memoryType: "semantic" });
+        } else {
+          f.respondWith(200, { memories: [replacement] });
+          await c.observe({ userId: "u", messages: [{ role: "user", content: replacement.content }] });
+        }
+        const before = f.calls.length;
+        expect((await c.getMemory({ userId: "u", memoryId: "m2" }))?.content).toBe("new content");
+        expect(f.calls).toHaveLength(before);
+        await expectRevalidatedToNull(c, f);
+        await expectRevalidatedToNull(c, f, "alias");
+      } finally {
+        c.close();
+      }
+    });
+  }
+
+  it("keeps the cache on an empty observation but rechecks earlier records in a batch", async () => {
+    const f = mockFetch();
+    const c = new MemoriaClient(buildApiConfig());
+    try {
+      await cacheM1(c, f);
+      const input = { userId: "u", messages: [{ role: "user", content: "new content" }] };
+      f.respondWith(200, { memories: [] });
+      await c.observe(input);
+      const before = f.calls.length;
+      expect(await c.getMemory({ userId: "u", memoryId: "m1" })).not.toBeNull();
+      expect(f.calls).toHaveLength(before);
+      f.respondWith(200, { memories: [MEMORY, { ...MEMORY, memory_id: "m2" }] });
+      expect(await c.observe(input)).toHaveLength(2);
+      await expectRevalidatedToNull(c, f);
+    } finally {
+      c.close();
+    }
+  });
+
+  it("keeps an older retrieval from refilling the cache after a store", async () => {
+    const f = deferredFetch(
+      (url) => url.includes("retrieve"),
+      [MEMORY],
+      () => ({ memory_id: "m2", content: "new content" }),
+    );
+    const c = new MemoriaClient(buildApiConfig());
+    try {
+      const read = c.retrieve({ userId: "alias", query: "old", topK: 5 });
+      await f.reached;
+      await c.storeMemory({ userId: "u", content: "new content", memoryType: "semantic" });
+      f.release();
+      await read;
+      await expectRevalidatedToNull(c, mockFetch(), "alias");
+    } finally {
+      f.release();
+      c.close();
+    }
+  });
+
   it("a failed purge keeps the cache", async () => {
     const f = mockFetch();
     const c = new MemoriaClient(buildApiConfig());
