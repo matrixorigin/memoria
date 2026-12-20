@@ -15,6 +15,17 @@ def digest(value) -> str:
     ).hexdigest()
 
 
+def expire_inflight(db, key: str, *, by_id: bool = False):
+    """Fence expired claims in the caller's transaction without replaying a possible commit."""
+    column = "id" if by_id else "binding"
+    db.execute(
+        "UPDATE events SET state='uncertain', error='interrupted_request', "
+        "failure_kind='unknown', claim_token='' "
+        f"WHERE {column}=? AND state='inflight' AND updated < ?",
+        (key, time.time() - 120),
+    )
+
+
 class Outbox:
     def __init__(self, directory: Path, capacity: int = 1000):
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -85,13 +96,7 @@ class Outbox:
     def claim(self, binding: str):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            # A dead process may have committed remotely. Never replay its inflight request.
-            db.execute(
-                "UPDATE events SET state='uncertain', error='interrupted_request', "
-                "failure_kind='unknown', claim_token='' "
-                "WHERE binding=? AND state='inflight' AND updated < ?",
-                (binding, time.time() - 120),
-            )
+            expire_inflight(db, binding)
             row = db.execute(
                 "SELECT * FROM events WHERE binding=? AND state='pending' AND next_attempt_at <= ? "
                 "ORDER BY created, rowid LIMIT 1",

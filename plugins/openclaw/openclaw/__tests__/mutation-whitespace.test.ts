@@ -18,7 +18,18 @@ describe.each(["store", "correctById", "correctByQuery"] as const)(
       const requests: Array<{ method: string; url: string; body: unknown }> = [];
       // A real loopback HTTP fixture, not a live Memoria database. The response
       // deliberately differs from the request to prove we preserve server data.
-      const record = { memory_id: "result-id", content, memory_type: "semantic" };
+      const record = {
+        memory_id: "result-id",
+        content,
+        memory_type: "profile",
+        trust_tier: "T3",
+        session_id: "server-session",
+        is_active: true,
+        initial_confidence: 0.65,
+        observed_at: "2026-12-01T12:00:00Z",
+        created_at: "2026-12-02T12:00:00Z",
+        retrieval_score: null,
+      };
       const server = createServer(async (request, response) => {
         let body = "";
         for await (const chunk of request) body += chunk;
@@ -55,9 +66,9 @@ describe.each(["store", "correctById", "correctByQuery"] as const)(
         expect(requests).toHaveLength(1); // The actual client cache was exercised.
         const fetched = await freshClient.getMemory({ userId: "u", memoryId: "result-id" });
         expect(requests[1]).toEqual({ method: "GET", url: "/v1/memories/result-id", body: null });
-        expect(fetched?.content).toBe(content);
-        expect(result).toMatchObject({ memory_id: "result-id", content });
-        expect(cached?.content).toBe(fetched?.content);
+        expect(result).toEqual(fetched);
+        expect(cached).toEqual(fetched);
+        expect(fetched).toMatchObject(record);
       } finally {
         client.close();
         freshClient.close();

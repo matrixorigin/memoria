@@ -50,6 +50,8 @@ export function formatMemoryList(memories: MemoriaMemoryRecord[], maxChars = 140
     return "No memories found.";
   }
   return memories
-    .map((memory, index) => `${index + 1}. ${renderMemoryBadge(memory)} ${truncateText(memory.content, maxChars)}`)
+    .map((memory, index) =>
+      `${index + 1}. ${renderMemoryBadge(memory)} memoryId=${JSON.stringify(memory.memory_id)} ${truncateText(memory.content, maxChars)}`,
+    )
     .join("\n");
 }

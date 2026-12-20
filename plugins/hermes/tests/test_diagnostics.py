@@ -24,3 +24,49 @@ def test_diagnostics_never_prints_payload_and_retry_requires_ack(tmp_path, capsy
     assert box.counts("binding") == {"discarded": 1}
     # Discard retains the receipt, so a duplicate callback doesn't resurrect it.
     assert not box.enqueue("binding", {"content": "private conversation"}, "history")
+
+
+def test_diagnostics_can_reach_failed_event_behind_a_full_page(tmp_path, capsys):
+    box = Outbox(tmp_path / "plugin-data" / "memoria")
+    for i in range(100):
+        box.enqueue("old", {"content": "private conversation"}, str(i))
+    args = ["--home", str(tmp_path)]
+
+    def inspect(*extra):
+        main([*args, *extra])
+        output = capsys.readouterr().out
+        assert "private conversation" not in output
+        return json.loads(output)
+
+    assert inspect().get("next_after") is None
+    box.enqueue("new", {"content": "private conversation"}, "last")
+    row = box.claim("new")
+    box.finish(
+        row["id"],
+        "failed",
+        "permission_denied",
+        claim_token=row["claim_token"],
+        failure_kind="rejected",
+    )
+    with box.db() as db:
+        db.execute("UPDATE events SET created=1")  # Same timestamp across the page boundary.
+    first = inspect()
+    assert len(first["needs_attention"]) == 100
+    cursor = first["needs_attention"][-1]["id"]
+    assert first.get("next_after") == cursor
+    # The cursor receipt remains valid even if its state changes between reads.
+    inspect("--discard", cursor)
+    last = inspect("--after", cursor)
+    assert [entry["id"] for entry in last["needs_attention"]] == [row["id"]]
+    assert last.get("next_after") is None
+    assert box.counts("new") == {"failed": 1}
+    inspect("--retry", row["id"])
+    assert box.counts("new") == {"pending": 1}
+
+
+def test_diagnostics_rejects_unknown_cursor(tmp_path, capsys):
+    Outbox(tmp_path / "plugin-data" / "memoria")
+    with pytest.raises(SystemExit) as exc:
+        main(["--home", str(tmp_path), "--after", "missing"])
+    assert exc.value.code == 2
+    assert "Cursor event not found" in capsys.readouterr().err

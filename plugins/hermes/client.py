@@ -63,6 +63,10 @@ class Client:
             with self.http.stream(
                 method, path, timeout=timeout or self.http.timeout, **kwargs
             ) as r:
+                # Accepted writes can still fail. Keep the outbox payload for
+                # reconciliation and never report completion or replay the write.
+                if mutation and r.status_code == 202:
+                    raise APIError("http_202", uncertain=True)
                 if not 200 <= r.status_code < 300:
                     code = {
                         401: "authentication_failed",

@@ -165,3 +165,14 @@ def test_cli_string_boolean_is_normalized_before_atomic_save(factory):
         provider.save_config({"auto_capture": "invalid"}, str(provider._home))
     assert Config.load(provider._home).auto_capture is False
     assert "do-not-persist" not in (provider._home / "memoria.json").read_text()
+
+
+@pytest.mark.parametrize("port", ["abc", "65536", "0", ""])
+def test_config_rejects_invalid_api_port(port):
+    with pytest.raises(ValueError, match="port"):
+        Config.from_values({"api_url": f"https://example.test:{port}"})
+
+
+@pytest.mark.parametrize("url", ["https://example.test", "http://[::1]:8100"])
+def test_config_accepts_valid_api_port(url):
+    assert Config.from_values({"api_url": url}).api_url == url

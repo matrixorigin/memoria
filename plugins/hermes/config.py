@@ -52,6 +52,12 @@ class Config:
             or parsed.path not in {"", "/"}
         ):
             raise ValueError("api_url must be an HTTP(S) origin without credentials or path")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("api_url must have a valid port") from exc
+        if port == 0 or parsed.netloc.endswith(":"):
+            raise ValueError("api_url must have a valid port")
         if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("Use HTTPS for remote Memoria deployments")
         if not isinstance(cfg.branch, str) or not cfg.branch.strip():

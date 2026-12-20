@@ -7,10 +7,41 @@ import json
 import pytest
 from pytest_httpx import HTTPXMock
 
-from memoria import AsyncMemoriaClient, MemoriaClient
+from memoria import AsyncMemoriaClient, MemoriaClient, MemoriaValidationError
 from tests.conftest import API_KEY, BASE_URL, MEMORY_STUB
 
 OBSERVED_AT = "2024-02-03T04:05:06Z"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("key", [None, "import-key"])
+@pytest.mark.parametrize(
+    "confidence", [float("nan"), float("inf"), -float("inf"), -0.01, 1.01, True, "0.5", 10**400]
+)
+async def test_store_rejects_invalid_confidence_before_dispatch(
+    sync_client, async_client, httpx_mock, asynchronous, key, confidence
+):
+    httpx_mock.add_response(is_optional=True, json=MEMORY_STUB)
+    kwargs = {"initial_confidence": confidence, "idempotency_key": key, "branch": "main"}
+    with pytest.raises(MemoriaValidationError, match="initial_confidence"):
+        if asynchronous:
+            await async_client.memories.store("fact", **kwargs)
+        else:
+            sync_client.memories.store("fact", **kwargs)
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("confidence", [0, 1])
+async def test_store_preserves_confidence_boundaries(
+    sync_client, async_client, httpx_mock, asynchronous, confidence
+):
+    httpx_mock.add_response(json=MEMORY_STUB)
+    if asynchronous:
+        await async_client.memories.store("fact", initial_confidence=confidence)
+    else:
+        sync_client.memories.store("fact", initial_confidence=confidence)
+    assert json.loads(httpx_mock.get_request().content)["initial_confidence"] == confidence
 
 
 @pytest.mark.parametrize(
