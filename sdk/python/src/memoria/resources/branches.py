@@ -37,6 +37,17 @@ def _pick_selector(selector: dict[str, Any]) -> dict[str, Any]:
     if not fields.keys() <= _PICK_SELECTOR_FIELDS[kind]:
         allowed = ", ".join(sorted(_PICK_SELECTOR_FIELDS[kind]))
         raise MemoriaValidationError(f"pick: {kind} selector only accepts {allowed}")
+    if kind == "key_list":
+        # The server trims keys and drops blank entries before applying changes.
+        keys = fields.get("keys")
+        if not isinstance(keys, (list, tuple)) or not keys:
+            raise MemoriaValidationError("pick: selector keys must be a non-empty array")
+        keys = list(keys)
+        if any(not isinstance(key, str) or not key or key != key.strip() for key in keys):
+            raise MemoriaValidationError(
+                "pick: selector keys must be non-empty strings without surrounding whitespace"
+            )
+        fields["keys"] = keys
     return fields
 
 
