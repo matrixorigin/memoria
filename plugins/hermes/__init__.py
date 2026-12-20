@@ -767,12 +767,18 @@ class MemoriaMemoryProvider(MemoryProvider):
                 if value not in {"true", "false", "yes", "no", "on", "off", "1", "0"}:
                     raise ValueError(f"{key} must be true or false")
                 overrides[key] = value in {"true", "yes", "on", "1"}
+        # Keep readable settings during repair. Resetting the entire profile on
+        # one invalid field can redirect writes to the default API and branch.
+        current = {}
         invalid = False
         try:
-            current = Config.load(home)
-        except (ValueError, TypeError, AttributeError):
-            current, invalid = Config(), True
-        cfg = Config.from_values({**asdict(current), **overrides})
+            values = Config.read_values(home)
+            if isinstance(values, dict):
+                current = values
+            Config.from_values(values)
+        except ValueError:
+            invalid = True
+        cfg = Config.from_values({**current, **overrides})
         if invalid:
             path = home / "memoria.json"
             backup = home / ("memoria.json.invalid-" + uuid.uuid4().hex)
