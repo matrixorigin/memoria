@@ -250,10 +250,31 @@ describe("Group 3: Cloud API Communication", () => {
       "3.36b %s accepts every documented list envelope",
       async (tool) => {
         const item = { memory_id: "m1", content: "remember this" };
-        for (const response of [[item], { results: [item] }, { items: [item] }]) {
+        for (const response of [
+          [item], { results: [item] }, { items: [item] },
+          { results: [item], success: true, error: null }, { items: [item], error: "" },
+        ]) {
           fetchMock.respondWith(200, response);
           const result = await transport.callTool(tool, { query: "q" }) as any;
           expect(JSON.parse(result.content[0].text)).toEqual([item]);
+        }
+      },
+    );
+
+    it.each(["memory_retrieve", "memory_search"])(
+      "%s rejects an explicitly failed lookup even when it includes a candidate",
+      async (tool) => {
+        const item = { memory_id: "stale", content: "old result" };
+        for (const response of [
+          { results: [item], success: false },
+          { items: [item], error: "upstream failed" },
+          { results: [], success: false, error: "unavailable" },
+        ]) {
+          fetchMock.respondWith(200, response);
+          const before = fetchMock.calls.length;
+          await expect(transport.callTool(tool, { query: "q" }))
+            .rejects.toThrow(/^Invalid Memoria API memory list response: server reported failure$/);
+          expect(fetchMock.calls).toHaveLength(before + 1);
         }
       },
     );
