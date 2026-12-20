@@ -15,6 +15,10 @@ RECEIPT = {"feedback_id": "fb-1", "memory_id": "mem-1", "signal": "useful"}
     "body",
     [
         {"error": "not recorded"},
+        {**RECEIPT, "success": False},
+        {**RECEIPT, "error": "not recorded"},
+        {**RECEIPT, "success": False, "error": "not recorded"},
+        {**RECEIPT, "success": True, "error": {"code": "not_recorded"}},
         [],
         False,
         {**RECEIPT, "feedback_id": 42},

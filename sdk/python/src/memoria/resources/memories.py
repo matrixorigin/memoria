@@ -59,6 +59,8 @@ def _validate_feedback_receipt(data: object, memory_id: str, signal: str) -> Non
         return
     if not isinstance(data, dict):
         raise MemoriaResponseError("Invalid feedback response: expected an object")
+    if data.get("success") is False or data.get("error"):
+        raise MemoriaResponseError("Invalid feedback response: explicit failure")
     feedback_id = data.get("feedback_id")
     if not isinstance(feedback_id, str) or not feedback_id.strip():
         raise MemoriaResponseError("Invalid feedback response: expected a non-blank feedback_id")
