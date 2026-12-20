@@ -10,7 +10,7 @@ import { expect, it } from "vitest";
 const run = promisify(execFile);
 const verifier = fileURLToPath(new URL("../../scripts/verify_plugin_install.mjs", import.meta.url));
 
-it.each(["::1", "127.0.0.1"])("runs deep install checks for a reachable database at %s", async (host, ctx) => {
+it.for(["::1", "127.0.0.1"])("runs deep install checks for a reachable database at %s", async (host, ctx) => {
   const server = createServer((socket) => socket.end());
   try {
     await new Promise<void>((resolve, reject) => {
