@@ -113,6 +113,29 @@ def test_current_turn_write_ids_are_correlated_and_deduplicated(tool):
     assert plugin._turn_saved_ids(messages, "subject") == []
 
 
+def test_only_confirmed_updates_can_exclude_the_previous_id():
+    messages = write_messages("subject", tool="memoria_update")
+    receipt = json.loads(messages[2]["content"])
+    result = receipt["result"]
+    result["previous_memory_id"] = "old"
+    messages[2]["content"] = json.dumps(receipt)
+    assert plugin._turn_saved_ids(messages, "subject") == ["old", result["memory_id"]]
+    assert plugin._turn_saved_ids(messages, "other") == []
+    assert plugin._turn_saved_ids(messages + [{"role": "user"}], "subject") == []
+    messages[1]["tool_calls"][0]["function"]["name"] = "memoria_store"
+    assert plugin._turn_saved_ids(messages, "subject") == [result["memory_id"]]
+    messages[1]["tool_calls"][0]["function"]["name"] = "memoria_update"
+    messages[2]["content"] = json.dumps({**receipt, "success": False})
+    assert plugin._turn_saved_ids(messages, "subject") == []
+    result["previous_memory_id"] = "bad id"
+    messages[2]["content"] = json.dumps(receipt)
+    assert plugin._turn_saved_ids(messages, "subject") == [result["memory_id"]]
+    result["previous_memory_id"] = "old"
+    del result["memory_id"]
+    messages[2]["content"] = json.dumps(receipt)
+    assert plugin._turn_saved_ids(messages, "subject") == []
+
+
 @pytest.mark.parametrize("tool", ["memoria_store", "memoria_update"])
 def test_oversized_write_response_keeps_receipt_through_capture(factory, tool):
     make, server = factory
@@ -133,14 +156,17 @@ def test_oversized_write_response_keeps_receipt_through_capture(factory, tool):
     assert server.memories[result["memory_id"]]["content"] == content
     messages = write_messages(p._subject, tool=tool)
     messages[2]["content"] = raw  # Use the actual response, not a fabricated receipt.
-    assert plugin._turn_saved_ids(messages, p._subject) == [result["memory_id"]]
+    expected = [result["memory_id"]]
+    if tool == "memoria_update":
+        expected.insert(0, args["memory_id"])
+    assert plugin._turn_saved_ids(messages, p._subject) == expected
     p.sync_turn(messages[0]["content"], "Saved", messages=messages)
     eventually(lambda: p._outbox.counts(p._binding) == {"done": 1})
     observes = [(path, body) for _, path, body, _ in server.calls if "/observe" in path]
     assert len(observes) == 1
     path, payload = observes[0]
     assert path == "/v1/observe/deduplicated"
-    assert payload["exclude_memory_ids"] == [result["memory_id"]]
+    assert payload["exclude_memory_ids"] == expected
 
 
 @pytest.mark.parametrize("case", ["failed", "other_subject", "search", "unmatched", "malformed"])
@@ -236,10 +262,12 @@ def test_real_host_tool_budgets_preserve_write_exclusions(factory, tool, process
         observes = [(path, body) for _, path, body, _ in server.calls if "/observe" in path]
         assert len(observes) == 1
         path, payload = observes[0]
-        assert (path, payload.get("exclude_memory_ids")) == (
-            "/v1/observe/deduplicated",
-            [result["memory_id"]],
-        )
+        assert path == "/v1/observe/deduplicated"
+        expected = [result["memory_id"]]
+        if tool == "memoria_update":
+            expected.insert(0, args["memory_id"])
+        assert payload["exclude_memory_ids"] == expected
+        assert payload["messages"] == [messages[0], messages[-1]]
         assert len(raw) < 1500
         assert "content" not in result
     finally:
@@ -323,6 +351,7 @@ def test_store_then_update_reports_both_real_tool_result_ids(factory):
     update_messages = write_messages(
         p._subject, tool="memoria_update", memory_id=updated["result"]["memory_id"]
     )[1:]
+    update_messages[1]["content"] = json.dumps(updated)
     update_messages[0]["tool_calls"][0]["id"] = "update-1"
     update_messages[1]["tool_call_id"] = "update-1"
     messages.extend(update_messages)
