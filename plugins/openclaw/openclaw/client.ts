@@ -12,10 +12,12 @@ export type MemoriaMemoryRecord = {
   memory_type?: string;
   trust_tier?: string | null;
   confidence?: number | null;
+  initial_confidence?: number;
   retrieval_score?: number | null;
   session_id?: string | null;
   is_active?: boolean;
   observed_at?: string | null;
+  created_at?: string | null;
   updated_at?: string | null;
 };
 
@@ -83,7 +85,7 @@ function tryParseJson(raw: string): unknown {
   }
 }
 
-function normalizeMemoryRecord(value: Partial<MemoriaMemoryRecord> & Record<string, unknown>) {
+function normalizeMemoryRecord(value: Record<string, unknown>) {
   return {
     memory_id: typeof value.memory_id === "string" ? value.memory_id : "",
     content: typeof value.content === "string" ? value.content : "",
@@ -101,6 +103,11 @@ function normalizeMemoryRecord(value: Partial<MemoriaMemoryRecord> & Record<stri
       typeof value.confidence === "number" && Number.isFinite(value.confidence)
         ? value.confidence
         : null,
+    // Initial confidence is a memory property, not a retrieval relevance score.
+    initial_confidence:
+      typeof value.initial_confidence === "number" && Number.isFinite(value.initial_confidence)
+        ? value.initial_confidence
+        : undefined,
     retrieval_score:
       typeof value.retrieval_score === "number" && Number.isFinite(value.retrieval_score)
         ? value.retrieval_score
@@ -113,6 +120,10 @@ function normalizeMemoryRecord(value: Partial<MemoriaMemoryRecord> & Record<stri
     observed_at:
       typeof value.observed_at === "string" || value.observed_at === null
         ? (value.observed_at as string | null)
+        : undefined,
+    created_at:
+      typeof value.created_at === "string" || value.created_at === null
+        ? (value.created_at as string | null)
         : undefined,
     updated_at:
       typeof value.updated_at === "string" || value.updated_at === null
@@ -213,34 +224,6 @@ function parseMemoryTextList(text: string): MemoriaMemoryRecord[] {
 function parseListHasMore(text: string): boolean | undefined {
   const record = asRecord(tryParseJson(text.trim()));
   return typeof record?.has_more === "boolean" ? record.has_more : undefined;
-}
-
-function parseStoredMemory(text: string, fallback: {
-  content: string;
-  memoryType: MemoriaMemoryType;
-  trustTier?: MemoriaTrustTier;
-  sessionId?: string;
-}): MemoriaMemoryRecord {
-  // Consume only the formatter's separator, not the memory's own indentation.
-  const match = text.match(/^Stored memory ([^:]+): ?([\s\S]*)$/);
-  return normalizeMemoryRecord({
-    memory_id: match?.[1]?.trim() ?? "",
-    content: match?.[2] ?? fallback.content,
-    memory_type: fallback.memoryType,
-    trust_tier: fallback.trustTier ?? null,
-    session_id: fallback.sessionId ?? null,
-  });
-}
-
-function parseCorrectedMemory(text: string, fallbackContent: string) {
-  const match = text.match(/^Corrected memory ([^:]+): ?([\s\S]*)$/);
-  if (!match) {
-    return null;
-  }
-  return normalizeMemoryRecord({
-    memory_id: match[1].trim(),
-    content: match[2] || fallbackContent,
-  });
 }
 
 function parsePurgedCount(text: string): number {
@@ -364,13 +347,18 @@ export class MemoriaClient {
     source?: string;
   }) {
     const generation = this.currentGeneration(params.userId);
-    const text = await this.callToolText(params.userId, "memory_store", {
+    const receipt = await this.getSession(params.userId).mutateMemory("memory_store", {
       content: params.content,
       memory_type: params.memoryType,
       session_id: params.sessionId,
       trust_tier: params.trustTier,
     });
-    const record = parseStoredMemory(text, params);
+    const record = normalizeMemoryRecord({
+      memory_type: params.memoryType,
+      trust_tier: params.trustTier ?? null,
+      session_id: params.sessionId ?? null,
+      ...receipt,
+    });
     this.cacheMemories(params.userId, [record], generation);
     return record;
   }
@@ -536,26 +524,23 @@ export class MemoriaClient {
     reason?: string;
   }) {
     const generation = this.currentGeneration(params.userId);
-    const text = await this.callToolText(params.userId, "memory_correct", {
+    const receipt = await this.getSession(params.userId).mutateMemory("memory_correct", {
       memory_id: params.memoryId,
       new_content: params.newContent,
       reason: params.reason ?? "",
     });
-    const corrected = parseCorrectedMemory(text, params.newContent);
-    if (corrected) {
-      // Assessed before this method's own bump below. A generation change does not
-      // mean the cache is empty — invalidateMemoryIds keeps unrelated ids — so it
-      // gates only whether the replacement can be cached, never the invalidation.
-      const unchanged = generation === this.currentGeneration(params.userId);
-      // The original was superseded no matter what else happened meanwhile, so it
-      // must stop serving its old content unconditionally.
-      this.invalidateMemoryIds(params.userId, [params.memoryId]);
-      if (unchanged) {
-        this.cacheMemories(params.userId, [corrected], this.currentGeneration(params.userId));
-      }
-      return corrected;
+    const corrected = normalizeMemoryRecord(receipt);
+    // Assessed before this method's own bump below. A generation change does not
+    // mean the cache is empty — invalidateMemoryIds keeps unrelated ids — so it
+    // gates only whether the replacement can be cached, never the invalidation.
+    const unchanged = generation === this.currentGeneration(params.userId);
+    // The original was superseded no matter what else happened meanwhile, so it
+    // must stop serving its old content unconditionally.
+    this.invalidateMemoryIds(params.userId, [params.memoryId]);
+    if (unchanged) {
+      this.cacheMemories(params.userId, [corrected], this.currentGeneration(params.userId));
     }
-    return { error: true, message: text };
+    return corrected;
   }
 
   async correctByQuery(params: {
@@ -565,26 +550,23 @@ export class MemoriaClient {
     reason?: string;
   }) {
     const generation = this.currentGeneration(params.userId);
-    const text = await this.callToolText(params.userId, "memory_correct", {
+    const receipt = await this.getSession(params.userId).mutateMemory("memory_correct", {
       query: params.query,
       new_content: params.newContent,
       reason: params.reason ?? "",
     });
-    const corrected = parseCorrectedMemory(text, params.newContent);
-    if (corrected) {
-      // Checked before the invalidation below, which would otherwise make this
-      // method's own bump look like an intervening one. As in correctById, it
-      // gates caching only — a correction always invalidates.
-      const unchanged = generation === this.currentGeneration(params.userId);
-      // Which memory was superseded is not knowable from the response, so no
-      // cached record for this user can be trusted any more.
-      this.invalidateUserCache(params.userId);
-      if (unchanged) {
-        this.cacheMemories(params.userId, [corrected], this.currentGeneration(params.userId));
-      }
-      return corrected;
+    const corrected = normalizeMemoryRecord(receipt);
+    // Checked before the invalidation below, which would otherwise make this
+    // method's own bump look like an intervening one. As in correctById, it
+    // gates caching only — a correction always invalidates.
+    const unchanged = generation === this.currentGeneration(params.userId);
+    // Which memory was superseded is not knowable from the response, so no
+    // cached record for this user can be trusted any more.
+    this.invalidateUserCache(params.userId);
+    if (unchanged) {
+      this.cacheMemories(params.userId, [corrected], this.currentGeneration(params.userId));
     }
-    return { error: true, message: text };
+    return corrected;
   }
 
   async deleteMemory(params: {
@@ -914,12 +896,7 @@ export class MemoriaClient {
   ): Promise<string> {
     const session = this.getSession(userId);
     const result = await session.callTool(name, args);
-    const rawText = extractToolText(result);
-    // Mutation text ends in the stored content itself; trimming it corrupts
-    // both the returned record and the cache. Other tools keep their contract.
-    const text = name === "memory_store" || name === "memory_correct"
-      ? rawText
-      : rawText.trim();
+    const text = extractToolText(result).trim();
     if (text) {
       return text;
     }
