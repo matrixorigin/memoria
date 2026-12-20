@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 from pytest_httpx import HTTPXMock
@@ -108,3 +109,45 @@ async def test_correct_by_query_rejects_blank_filters_before_sending(
                     "old", new_content="new", subject_id=subject_id, memory_types=memory_types
                 )
     assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("branch", ["", " \t", " main", "实验组\u3000", False, []])
+async def test_correct_by_query_rejects_ambiguous_branch_before_sending(
+    httpx_mock: HTTPXMock,
+    sync_client: MemoriaClient,
+    async_client: AsyncMemoriaClient,
+    use_async: bool,
+    branch: Any,
+) -> None:
+    httpx_mock.add_response(json=MEMORY_STUB, is_optional=True)
+    with pytest.raises(MemoriaValidationError, match="correct_by_query: branch"):
+        if use_async:
+            await async_client.memories.correct_by_query("old", new_content="new", branch=branch)
+        else:
+            sync_client.memories.correct_by_query("old", new_content="new", branch=branch)
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("branch", [None, "main", "实验 组"])
+async def test_correct_by_query_preserves_branch_selection(
+    httpx_mock: HTTPXMock,
+    sync_client: MemoriaClient,
+    async_client: AsyncMemoriaClient,
+    use_async: bool,
+    branch: str | None,
+) -> None:
+    httpx_mock.add_response(json=MEMORY_STUB)
+    if use_async:
+        await async_client.memories.correct_by_query("old", new_content="new", branch=branch)
+    else:
+        sync_client.memories.correct_by_query("old", new_content="new", branch=branch)
+    request = httpx_mock.get_request()
+    assert request is not None
+    assert request.method == "POST"
+    assert request.url.path == "/v1/memories/correct"
+    expected = {"query": "old", "new_content": "new"}
+    if branch is not None:
+        expected["branch"] = branch
+    assert json.loads(request.content) == expected

@@ -357,7 +357,16 @@ def _validate_fulltext_search(
 def _validate_correction_filters(
     subject_id: str | None,
     memory_types: list[str] | None,
+    branch: str | None,
 ) -> None:
+    # The API trims branch names and uses the active branch for a blank value.
+    # Reject ambiguous overrides before the server selects a memory to overwrite.
+    if branch is not None and (
+        not isinstance(branch, str) or not branch or branch != branch.strip()
+    ):
+        raise MemoriaValidationError(
+            "correct_by_query: branch must be a non-empty string without surrounding whitespace"
+        )
     # The server drops blank filters before picking a single memory to overwrite.
     # An explicit [] already means unrestricted types, just like omission.
     if isinstance(subject_id, str) and not subject_id.strip():
@@ -694,7 +703,7 @@ class MemoriesResource:
     ) -> Memory:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("correct_by_query: session_scope requires session_id")
-        _validate_correction_filters(subject_id, memory_types)
+        _validate_correction_filters(subject_id, memory_types, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -1020,7 +1029,7 @@ class AsyncMemoriesResource:
     ) -> Memory:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("correct_by_query: session_scope requires session_id")
-        _validate_correction_filters(subject_id, memory_types)
+        _validate_correction_filters(subject_id, memory_types, branch)
         body = _strip_none(
             {
                 "query": query,
