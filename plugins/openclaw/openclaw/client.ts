@@ -437,6 +437,7 @@ export class MemoriaClient {
     const generation = this.currentGeneration(params.userId);
     const text = await this.callToolText(params.userId, "memory_list", {
       limit: scanLimit,
+      session_id: params.sessionId,
       ...(this.config.backend === "api" && params.memoryType ? { memory_type: params.memoryType } : {}),
     });
     let items = parseMemoryTextList(text);
@@ -449,9 +450,6 @@ export class MemoriaClient {
       if (needsClientFiltering) {
         limitations.push("memoryType filtering is applied client-side from a bounded Rust MCP scan.");
       }
-    }
-    if (params.sessionId) {
-      limitations.push("Rust Memoria MCP does not expose session_id on memory_list; sessionId was ignored.");
     }
     if (params.includeInactive) {
       limitations.push("Rust Memoria MCP only lists active memories.");
