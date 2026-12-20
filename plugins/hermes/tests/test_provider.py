@@ -57,6 +57,8 @@ def test_tools_and_new_session_recall(factory):
         ({"feedback_id": "fb1", "success": False, "error": "not recorded"}, False),
         ({"feedback_id": "fb1", "success": True, "error": {"code": "not_recorded"}}, False),
         ({"feedback_id": "fb1"}, True),
+        ({"feedback_id": "fb1", "success": True, "error": None}, True),
+        ({"feedback_id": "fb1", "error": ""}, True),
         ({"feedback_id": "fb1", "memory_id": "mem_1", "signal": "useful"}, True),
     ],
 )
