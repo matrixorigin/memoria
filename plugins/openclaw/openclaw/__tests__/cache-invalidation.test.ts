@@ -64,6 +64,36 @@ describe("memory cache invalidation", () => {
     }
   });
 
+  describe.each(["store", "correctById", "correctByQuery"] as const)("%s", (operation) => {
+    it.each([{ success: false }, { error: "private upstream detail" }])(
+      "rejects %j without replaying the write or changing the cache",
+      async (failure) => {
+        const f = mockFetch();
+        const c = new MemoriaClient(buildApiConfig());
+        try {
+          await cacheM1(c, f);
+          f.reset();
+          f.respondWith(200, { memory_id: "m2", content: "unconfirmed", ...failure });
+          const mutation = operation === "store"
+            ? c.storeMemory({ userId: "u", content: "new", memoryType: "semantic" })
+            : operation === "correctById"
+              ? c.correctById({ userId: "u", memoryId: "m1", newContent: "new" })
+              : c.correctByQuery({ userId: "u", query: "old", newContent: "new" });
+          await expect(mutation).rejects.toThrow(/^Memoria API reported a failed memory mutation$/);
+          expect(f.calls).toHaveLength(1);
+
+          f.respondWith(200, null);
+          expect(await c.getMemory({ userId: "u", memoryId: "m1" })).toMatchObject(MEMORY);
+          expect(f.calls).toHaveLength(1);
+          expect(await c.getMemory({ userId: "u", memoryId: "m2" })).toBeNull();
+          expect(f.calls.map((call) => call.method)).toEqual([operation === "correctById" ? "PUT" : "POST", "GET"]);
+        } finally {
+          c.close();
+        }
+      },
+    );
+  });
+
   it("correctById stops serving the superseded record", async () => {
     const f = mockFetch();
     const c = new MemoriaClient(buildApiConfig());
