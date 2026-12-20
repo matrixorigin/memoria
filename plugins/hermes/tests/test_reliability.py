@@ -243,15 +243,15 @@ def test_safe_manual_retry_needs_no_duplicate_ack(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("mode", ["warm", "cold"])
-@pytest.mark.parametrize("mutation", ["forget", "update", "capture"])
-def test_late_search_cannot_repopulate_invalidated_cache(factory, mode, mutation):
+@pytest.mark.parametrize("invalidation", ["forget", "update", "capture", "shutdown"])
+def test_late_search_cannot_repopulate_invalidated_cache(factory, mode, invalidation):
     make, server = factory
-    p = make(auto_capture=mutation == "capture")
+    p = make(auto_capture=invalidation == "capture")
     saved = call(p, "store", content="old fact")["result"]
     started, release = threading.Event(), threading.Event()
 
     def retrieve(request, body):
-        snapshot = [dict(saved)]
+        snapshot = [dict(server.memories[saved["memory_id"]])]
         started.set()
         assert release.wait(3)
         return httpx.Response(200, json=snapshot)
@@ -265,19 +265,35 @@ def test_late_search_cannot_repopulate_invalidated_cache(factory, mode, mutation
         worker = spawn_context_thread(lambda: results.append(p.prefetch("query")), name="cold")
         worker.start()
     assert started.wait(2)
-    if mutation == "capture":
+    if invalidation == "shutdown":
+        p.shutdown()
+    elif invalidation == "capture":
         p.sync_turn("new fact", "okay")
         eventually(lambda: p._outbox.counts(p._binding) == {"done": 1})
-    elif mutation == "forget":
+    elif invalidation == "forget":
         assert call(p, "forget", memory_id=saved["memory_id"])["success"]
     else:
         assert call(p, "update", memory_id=saved["memory_id"], new_content="new fact")["success"]
     release.set()
     worker.join(2)
     assert not worker.is_alive()
-    assert p._cache_key("query", "") not in p._cache
     if mode == "cold":
         assert results == [""]
+    assert p._cache_key("query", "") not in p._cache
+    assert p.recall_status() is None
+
+
+def test_shutdown_clears_cached_recall_and_status(factory):
+    make, _ = factory
+    p = make()
+    call(p, "store", content="old fact")
+    assert "old fact" in p.prefetch("query")
+    assert p.recall_status().count == 1
+
+    p.shutdown()
+
+    assert p.recall_status() is None
+    assert not p._cache
 
 
 def test_notice_repeats_after_request_recovers(factory):

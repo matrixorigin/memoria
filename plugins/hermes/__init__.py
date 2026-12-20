@@ -389,7 +389,6 @@ class MemoriaMemoryProvider(MemoryProvider):
         self._last_recall = None
         if (
             not self._ready
-            or self._stop.is_set()
             or not self._local
             or not self._cfg.auto_recall
             or is_trivial_prompt(query)
@@ -398,6 +397,8 @@ class MemoriaMemoryProvider(MemoryProvider):
         cache_key = self._cache_key(query, session_id)
         try:
             with self._lock:
+                if self._stop.is_set():
+                    return ""
                 generation = self._generation
                 cached = self._cache.get(cache_key)
             if cached and time.monotonic() - cached[0] < 30:
@@ -428,7 +429,6 @@ class MemoriaMemoryProvider(MemoryProvider):
     def queue_prefetch(self, query: str, *, session_id=""):
         if (
             not self._ready
-            or self._stop.is_set()
             or not self._local
             or not self._cfg.auto_recall
             or is_trivial_prompt(query)
@@ -437,7 +437,7 @@ class MemoriaMemoryProvider(MemoryProvider):
         cache_key = self._cache_key(query, session_id)
         with self._lock:
             # Bound concurrent jobs and pin identity/session before starting the worker.
-            if cache_key in self._warming or len(self._warming) >= 2:
+            if self._stop.is_set() or cache_key in self._warming or len(self._warming) >= 2:
                 return
             self._warming.add(cache_key)
             generation = self._generation
@@ -729,6 +729,9 @@ class MemoriaMemoryProvider(MemoryProvider):
         if not self._ready:
             return
         self._stop.set()
+        # In-flight reads can outlive shutdown. Retire their cache generation before draining.
+        self._invalidate_cache()
+        self._last_recall = None
         self._wake.set()
         if self._worker:
             self._worker.join(timeout=2)
