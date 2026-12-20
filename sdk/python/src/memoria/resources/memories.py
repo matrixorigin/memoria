@@ -331,9 +331,11 @@ def _validate_fulltext_search(
         raise MemoriaValidationError(
             f"fulltext_search: query must not exceed {_FULLTEXT_QUERY_MAX_BYTES} bytes"
         )
-    # Storage drops ASCII underlines. Preserve non-ASCII queries with underscores
-    # for the server because Rust recognizes more alphabetic characters than Python.
-    if not any(char.isalnum() for char in query) and (query.isascii() or "_" not in query):
+    # Python isalnum misses cased symbols such as ⓐ that Rust treats as alphabetic.
+    # Keep forwarding non-ASCII queries with underscores to the server.
+    if (query.isascii() or "_" not in query) and not any(
+        char.isalnum() or char.islower() or char.isupper() for char in query
+    ):
         raise MemoriaValidationError(
             "fulltext_search: query must contain at least one Unicode letter or number"
         )
