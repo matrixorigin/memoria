@@ -52,6 +52,8 @@ def _validate_delete_names(name: str | None, names: list[str] | None) -> None:
 
 def _parse_created_snapshot(data: Any) -> Snapshot:
     if isinstance(data, dict):
+        if data.get("success") is False or data.get("error"):
+            raise MemoriaResponseError("Invalid snapshot creation response: explicit failure")
         name = data.get("name")
         if not isinstance(name, str) or not name.strip():
             raise MemoriaResponseError(
