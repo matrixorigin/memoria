@@ -350,6 +350,9 @@ export class MemoriaHttpTransport {
       if (rec.has_more !== undefined && typeof rec.has_more !== "boolean") {
         throw new Error("Memoria snapshot listing returned invalid has_more");
       }
+      if (rec.offset !== undefined && rec.offset !== offset) {
+        throw new Error("Memoria snapshot listing returned an unexpected offset");
+      }
       const items = rec.snapshots;
       snapshots.push(...items);
       if (rec.has_more !== true) return this.formatSnapshotList({ snapshots });
