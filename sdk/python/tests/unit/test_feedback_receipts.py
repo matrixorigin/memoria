@@ -43,7 +43,16 @@ async def test_feedback_rejects_invalid_receipt_without_replay(
 
 
 @pytest.mark.parametrize("use_async", [False, True])
-@pytest.mark.parametrize("body", [RECEIPT, {"feedback_id": "fb-1"}, None])
+@pytest.mark.parametrize(
+    "body",
+    [
+        RECEIPT,
+        {"feedback_id": "fb-1"},
+        {**RECEIPT, "success": True, "error": None},
+        {**RECEIPT, "error": ""},
+        None,
+    ],
+)
 async def test_feedback_accepts_matching_or_legacy_response(
     httpx_mock: HTTPXMock,
     sync_client: MemoriaClient,
