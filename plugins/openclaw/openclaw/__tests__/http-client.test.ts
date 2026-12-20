@@ -408,6 +408,24 @@ describe("purge response validation", () => {
     },
   );
 
+  it.each([
+    { purged: 1, success: false },
+    { purged: 0, success: false },
+    { purged: 1, error: "denied" },
+  ])("rejects an explicit failure despite a valid count %j without replay", async (body) => {
+    fetchMock.respondWith(200, body);
+    await expect(transport.callTool("memory_purge", { memory_id: "m1" }))
+      .rejects.toThrow(/invalid purge response/i);
+    expect(fetchMock.calls).toHaveLength(1);
+  });
+
+  it("accepts a valid count with non-failing metadata", async () => {
+    fetchMock.respondWith(200, { purged: 1, success: true, error: null, warning: "snapshot unavailable" });
+    const result = await transport.callTool("memory_purge", { memory_id: "m1" }) as any;
+    expect(result.content[0].text).toBe("Purged 1 memory(ies).");
+    expect(fetchMock.calls).toHaveLength(1);
+  });
+
   it("preserves a legitimate zero result", async () => {
     fetchMock.respondWith(200, { purged: 0 });
     const result = await transport.callTool("memory_purge", { topic: "old" }) as any;

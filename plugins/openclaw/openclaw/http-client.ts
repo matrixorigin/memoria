@@ -267,6 +267,9 @@ export class MemoriaHttpTransport {
     if (args.reason) body.reason = args.reason;
     const data = await this.post("/v1/memories/purge", body);
     const rec = this.asRecord(data);
+    if (rec?.success === false || rec?.error) {
+      throw new Error("Memoria API returned invalid purge response: server reported failure");
+    }
     const count = rec?.purged;
     if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
       throw new Error("Memoria API returned invalid purge response: missing or invalid purged count");
