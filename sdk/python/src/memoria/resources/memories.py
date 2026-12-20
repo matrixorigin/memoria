@@ -299,9 +299,15 @@ def _normalize_fulltext_memory_types(
     return normalized or None
 
 
-def _validate_top_k(top_k: int, operation: str) -> None:
+def _validate_retrieval_options(
+    operation: str, top_k: int, subject_id: str | None, branch: str | None
+) -> None:
     if type(top_k) is not int or not 1 <= top_k <= 100:
         raise MemoriaValidationError(f"{operation}: top_k must be an integer between 1 and 100")
+    # The API drops a blank subject and resolves a blank branch to the active branch.
+    for name, value in (("subject_id", subject_id), ("branch", branch)):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise MemoriaValidationError(f"{operation}: {name} must be a non-empty string")
 
 
 def _validate_fulltext_search(
@@ -510,7 +516,7 @@ class MemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("retrieve: session_scope requires session_id")
-        _validate_top_k(top_k, "retrieve")
+        _validate_retrieval_options("retrieve", top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -540,7 +546,7 @@ class MemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("search: session_scope requires session_id")
-        _validate_top_k(top_k, "search")
+        _validate_retrieval_options("search", top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -837,7 +843,7 @@ class AsyncMemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("retrieve: session_scope requires session_id")
-        _validate_top_k(top_k, "retrieve")
+        _validate_retrieval_options("retrieve", top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -867,7 +873,7 @@ class AsyncMemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("search: session_scope requires session_id")
-        _validate_top_k(top_k, "search")
+        _validate_retrieval_options("search", top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
