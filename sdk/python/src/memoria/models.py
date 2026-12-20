@@ -31,6 +31,14 @@ def _require_object(d: Any, what: str) -> dict[str, Any]:
     return d
 
 
+def _require_memory_result(d: Any, what: str) -> dict[str, Any]:
+    """Reject explicit failures even when the response includes a record or ID."""
+    data = _require_object(d, what)
+    if data.get("error") or data.get("success") is False or data.get("ok") is False:
+        raise MemoriaResponseError(f"Invalid {what} response: server reported a failure")
+    return data
+
+
 def _parse_dt(value: object) -> datetime | None:
     """Parse an ISO-8601 / RFC-3339 string to a timezone-aware datetime, or return None."""
     if not isinstance(value, str) or not value:
@@ -78,7 +86,7 @@ class Memory:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Memory:
-        d = _require_object(d, "memory")
+        d = _require_memory_result(d, "memory")
         is_active = d.get("is_active", True)
         if not isinstance(is_active, bool):
             raise MemoriaResponseError("Invalid memory response: is_active must be a boolean")
@@ -441,13 +449,7 @@ class ObserveResult:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ObserveResult:
-        # The endpoint always answers with an object. An empty or non-object 2xx body
-        # must not be reported as "no memories extracted".
-        if not isinstance(d, dict):
-            raise MemoriaResponseError(
-                "Invalid observe response: expected a JSON object, got "
-                + ("an empty body" if d is None else type(d).__name__)
-            )
+        d = _require_memory_result(d, "observe")
         memories = d.get("memories")
         if memories is None:  # an explicit null means no memories
             memories = []
@@ -456,8 +458,8 @@ class ObserveResult:
                 "Invalid observe response: memories must be an array, "
                 f"got {type(memories).__name__}"
             )
-        if any(not isinstance(memory, dict) for memory in memories):
-            raise MemoriaResponseError("Invalid observe response: each memory must be an object")
+        for memory in memories:
+            _require_memory_result(memory, "observe")
         warning = d.get("warning")
         if warning is not None and not isinstance(warning, str):
             raise MemoriaResponseError("Invalid observe response: warning must be a string or null")
