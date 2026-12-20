@@ -1,4 +1,4 @@
-"""HTTP 202 only acknowledges acceptance, even with a plausible write receipt."""
+"""Unconfirmed writes must not be reported as completed or automatically replayed."""
 
 import json
 
@@ -10,10 +10,25 @@ from test_provider import call
 
 
 @pytest.mark.parametrize("deduplicated", [False, True])
-def test_accepted_capture_keeps_payload_without_replay(factory, deduplicated):
+@pytest.mark.parametrize(
+    "status, receipt, error",
+    [
+        (202, {"memories": []}, "http_202"),
+        (200, {"success": False, "memories": []}, "invalid_observe_response"),
+        (200, {"error": "failed", "memories": []}, "invalid_observe_response"),
+        (
+            200,
+            {"memories": [{"memory_id": "a"}, {"memory_id": "b", "success": False}]},
+            "invalid_observe_response",
+        ),
+    ],
+)
+def test_unconfirmed_capture_keeps_payload_without_replay(
+    factory, deduplicated, status, receipt, error
+):
     make, server = factory
     server.observe_handler = lambda request, body: httpx.Response(
-        202, json={"memories": []}, headers={"Retry-After": "1"}
+        status, json=receipt, headers={"Retry-After": "1"}
     )
     p = make(auto_capture=True)
     messages = write_messages(p._subject) if deduplicated else []
@@ -24,8 +39,9 @@ def test_accepted_capture_keeps_payload_without_replay(factory, deduplicated):
     path = "/v1/observe/deduplicated" if deduplicated else "/v1/observe"
     assert [route for _, route, _, _ in server.calls] == [path]
     with p._outbox.db() as db:
-        row = db.execute("SELECT state, failure_kind, payload FROM events").fetchone()
+        row = db.execute("SELECT state, error, failure_kind, payload FROM events").fetchone()
     assert row["state"] == "uncertain"
+    assert row["error"] == error
     assert row["failure_kind"] == "unknown"
     assert json.loads(row["payload"]) == server.calls[0][2]
     restored = make(home=p._home, auto_capture=True)
@@ -66,3 +82,33 @@ def test_accepted_tool_write_never_reports_completion(factory, monkeypatch, tool
         "retry_automatically": False,
     }
     assert len(writes) == 1
+
+
+@pytest.mark.parametrize("tool", ["store", "update"])
+@pytest.mark.parametrize("failure", [{"success": False}, {"error": "write failed"}])
+def test_failure_with_valid_memory_id_does_not_confirm_write(factory, monkeypatch, tool, failure):
+    make, server = factory
+    p = make()
+    saved = call(p, "store", content="original")["result"]
+    original = type(server).__call__
+    writes = []
+
+    def respond(self, request):
+        if request.method == "GET":
+            return original(self, request)
+        writes.append(request.method)
+        receipt = {"memory_id": "new", "subject_id": p._subject, **failure}
+        return httpx.Response(201 if request.method == "POST" else 200, json=receipt)
+
+    monkeypatch.setattr(type(server), "__call__", respond)
+    if tool == "store":
+        result = call(p, "store", content="new")
+    else:
+        result = call(p, "update", memory_id=saved["memory_id"], new_content="updated")
+    assert result == {
+        "success": False,
+        "error": "invalid_mutation_response",
+        "result_unknown": True,
+        "retry_automatically": False,
+    }
+    assert writes == ["POST" if tool == "store" else "PUT"]

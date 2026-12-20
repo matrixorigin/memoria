@@ -61,6 +61,11 @@ def _observe_path(payload: dict) -> str:
     return "/v1/observe"
 
 
+def _reports_failure(receipt: dict) -> bool:
+    # Ordinary memory receipts omit success. An explicit failure overrides any returned IDs.
+    return receipt.get("success") is False or bool(receipt.get("error"))
+
+
 def _write_response(content):
     """Decode JSON or a complete compact receipt in the tested host's preview.
 
@@ -551,9 +556,14 @@ class MemoriaMemoryProvider(MemoryProvider):
                     path = _observe_path(payload)
                     result = self._writer.request("POST", path, json=payload)
                     # Marking the event done clears its only recoverable payload.
-                    memories = result.get("memories") if isinstance(result, dict) else None
+                    memories = (
+                        result.get("memories")
+                        if isinstance(result, dict) and not _reports_failure(result)
+                        else None
+                    )
                     if not isinstance(memories, list) or any(
                         not isinstance(item, dict)
+                        or _reports_failure(item)
                         or not isinstance(item.get("memory_id"), str)
                         or not item["memory_id"].strip()
                         for item in memories
@@ -687,6 +697,7 @@ class MemoriaMemoryProvider(MemoryProvider):
                 or not isinstance(result.get("memory_id"), str)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", result["memory_id"])
                 or result.get("subject_id") != self._subject
+                or _reports_failure(result)
             ):
                 raise APIError("invalid_mutation_response", uncertain=True)
             if write:
