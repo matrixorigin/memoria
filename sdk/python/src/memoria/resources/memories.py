@@ -362,12 +362,18 @@ def _validate_correction_filters(
     # An explicit [] already means unrestricted types, just like omission.
     if isinstance(subject_id, str) and not subject_id.strip():
         raise MemoriaValidationError("correct_by_query: subject_id must not be blank")
+    _checked_retrieval_types("correct_by_query", memory_types)
+
+
+def _checked_retrieval_types(operation: str, memory_types: list[str] | None) -> list[str] | None:
+    # The API drops blank entries. A non-empty filter must not become unrestricted.
     if (
         isinstance(memory_types, (list, tuple))
         and memory_types
         and all(isinstance(value, str) and not value.strip() for value in memory_types)
     ):
-        raise MemoriaValidationError("correct_by_query: memory_types must not be all blank")
+        raise MemoriaValidationError(f"{operation}: memory_types must not be all blank")
+    return memory_types
 
 
 def _validate_purge_selectors(
@@ -518,7 +524,7 @@ class MemoriesResource:
                 "session_id": session_id,
                 "session_scope": session_scope,
                 "subject_id": subject_id,
-                "memory_types": memory_types,
+                "memory_types": _checked_retrieval_types("retrieve", memory_types),
                 "explain": explain if explain is not False else None,
                 "branch": branch,
             }
@@ -548,7 +554,7 @@ class MemoriesResource:
                 "session_id": session_id,
                 "session_scope": session_scope,
                 "subject_id": subject_id,
-                "memory_types": memory_types,
+                "memory_types": _checked_retrieval_types("search", memory_types),
                 "explain": explain if explain is not False else None,
                 "branch": branch,
             }
@@ -845,7 +851,7 @@ class AsyncMemoriesResource:
                 "session_id": session_id,
                 "session_scope": session_scope,
                 "subject_id": subject_id,
-                "memory_types": memory_types,
+                "memory_types": _checked_retrieval_types("retrieve", memory_types),
                 "explain": explain if explain is not False else None,
                 "branch": branch,
             }
@@ -875,7 +881,7 @@ class AsyncMemoriesResource:
                 "session_id": session_id,
                 "session_scope": session_scope,
                 "subject_id": subject_id,
-                "memory_types": memory_types,
+                "memory_types": _checked_retrieval_types("search", memory_types),
                 "explain": explain if explain is not False else None,
                 "branch": branch,
             }
