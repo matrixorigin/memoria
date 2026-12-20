@@ -34,6 +34,11 @@ def _pick_selector(selector: dict[str, Any]) -> dict[str, Any]:
         )
     if "dry_run" in fields:
         raise MemoriaValidationError("pick: pass dry_run as a separate argument outside selector")
+    if kind == "retrieve":
+        # A blank query can still rank and apply changes without a search match.
+        query = fields.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise MemoriaValidationError("pick: retrieve selector query must be a non-blank string")
     if not fields.keys() <= _PICK_SELECTOR_FIELDS[kind]:
         allowed = ", ".join(sorted(_PICK_SELECTOR_FIELDS[kind]))
         raise MemoriaValidationError(f"pick: {kind} selector only accepts {allowed}")
