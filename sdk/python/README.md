@@ -64,6 +64,11 @@ with MemoriaClient(base_url="http://localhost:8100", api_key="sk-...") as client
     ])
 ```
 
+For both `observe()` and `observe_deduplicated()`, omit `branch` or pass `None`
+to use the active branch. An explicit branch must be a non-empty string without
+leading or trailing whitespace. Both clients raise `MemoriaValidationError`
+before sending an ambiguous write.
+
 ### Async usage
 
 ```python
