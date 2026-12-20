@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+from datetime import UTC
 from email.utils import parsedate_to_datetime
 
 import httpx
@@ -14,7 +15,11 @@ def _retry_after(value: str) -> float:
         delay = float(value)
     except ValueError:
         try:
-            delay = parsedate_to_datetime(value).timestamp() - time.time()
+            retry_at = parsedate_to_datetime(value)
+            # Obsolete asctime HTTP dates omit a zone but still mean UTC.
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=UTC)
+            delay = retry_at.timestamp() - time.time()
         except (TypeError, ValueError, OverflowError, OSError):
             return 0
     return min(86400, max(0, delay))

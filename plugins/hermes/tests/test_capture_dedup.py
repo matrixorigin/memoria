@@ -1,10 +1,12 @@
 import json
+import time
 from email.utils import formatdate
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from conftest import eventually, plugin
+from memoria_hermes import client as api_client
 from test_provider import call
 
 
@@ -338,6 +340,22 @@ def test_extraction_retry_after_is_persisted(factory, monkeypatch, retry_after, 
     eventually(scheduled)
     assert scheduled()[0] == now + delay
     assert len(server.calls) == 1
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="requires per-process timezone")
+@pytest.mark.parametrize("local_zone", ["UTC+07", "UTC-07"])
+def test_asctime_retry_after_uses_utc(monkeypatch, local_zone):
+    now = 1_700_000_000
+    header = time.asctime(time.gmtime(now + 120))
+
+    try:
+        with monkeypatch.context() as local:
+            local.setenv("TZ", local_zone)
+            time.tzset()
+            local.setattr(api_client, "time", SimpleNamespace(time=lambda: now))
+            assert api_client._retry_after(header) == 120
+    finally:
+        time.tzset()
 
 
 def test_retry_after_alone_does_not_replay_an_uncertain_write(factory):
