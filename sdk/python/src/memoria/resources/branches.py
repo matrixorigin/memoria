@@ -58,6 +58,9 @@ def _diff_items_params(limit: int | None, cursor: str | None) -> dict[str, Any]:
     # would silently retrieve the same bounded preview, not the requested page.
     if cursor is not None:
         raise MemoriaValidationError("diff_items: cursor pagination is not supported")
+    # The server clamps the limit, so a request for zero can return one item per category.
+    if limit is not None and (type(limit) is not int or not 1 <= limit <= 500):
+        raise MemoriaValidationError("diff_items: limit must be an integer between 1 and 500")
     return _strip_none({"limit": limit})
 
 
