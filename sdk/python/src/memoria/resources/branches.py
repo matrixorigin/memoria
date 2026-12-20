@@ -91,6 +91,40 @@ def _validate_checkout_response(data: Any, name: str) -> None:
     raise MemoriaResponseError("Invalid branch checkout response: switch not confirmed")
 
 
+def _apply_body(
+    adds: list[str] | None,
+    removes: list[str] | None,
+    updates: list[dict[str, str]] | None,
+    accept_branch_conflicts: list[str] | None,
+) -> dict[str, Any]:
+    # The server drops empty IDs and incomplete update pairs before applying
+    # the remaining changes. They never appear among the skipped IDs.
+    def valid_id(value: object) -> bool:
+        return isinstance(value, str) and bool(value)
+
+    body: dict[str, Any] = {}
+    for field, ids in (
+        ("adds", adds),
+        ("removes", removes),
+        ("accept_branch_conflicts", accept_branch_conflicts),
+    ):
+        if ids is None:
+            continue
+        if not isinstance(ids, (list, tuple)) or not all(map(valid_id, ids)):
+            raise MemoriaValidationError(f"apply: {field} must contain non-empty IDs")
+        body[field] = ids
+    if updates is not None:
+        if not isinstance(updates, (list, tuple)) or any(
+            not isinstance(pair, dict)
+            or not valid_id(pair.get("old_id"))
+            or not valid_id(pair.get("new_id"))
+            for pair in updates
+        ):
+            raise MemoriaValidationError("apply: updates require non-empty old_id and new_id")
+        body["updates"] = updates
+    return body
+
+
 def _parse_branch_list(data: Any) -> list[Branch]:
     if isinstance(data, dict):
         if "branches" not in data:
@@ -156,14 +190,7 @@ class BranchesResource:
         updates: builtins.list[dict[str, str]] | None = None,
         accept_branch_conflicts: builtins.list[str] | None = None,
     ) -> ApplyResult:
-        body = _strip_none(
-            {
-                "adds": adds,
-                "removes": removes,
-                "updates": updates,
-                "accept_branch_conflicts": accept_branch_conflicts,
-            }
-        )
+        body = _apply_body(adds, removes, updates, accept_branch_conflicts)
         data = self._client._request("POST", _branch_path(name, "/apply"), json=body)
         return ApplyResult.from_dict(data)
 
@@ -243,14 +270,7 @@ class AsyncBranchesResource:
         updates: builtins.list[dict[str, str]] | None = None,
         accept_branch_conflicts: builtins.list[str] | None = None,
     ) -> ApplyResult:
-        body = _strip_none(
-            {
-                "adds": adds,
-                "removes": removes,
-                "updates": updates,
-                "accept_branch_conflicts": accept_branch_conflicts,
-            }
-        )
+        body = _apply_body(adds, removes, updates, accept_branch_conflicts)
         data = await self._client._arequest("POST", _branch_path(name, "/apply"), json=body)
         return ApplyResult.from_dict(data)
 
