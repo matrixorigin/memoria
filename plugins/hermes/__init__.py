@@ -617,6 +617,8 @@ class MemoriaMemoryProvider(MemoryProvider):
                     # Older receipts contain only the ID. Check echoed fields when present.
                     if (
                         not isinstance(result, dict)
+                        or result.get("success") is False
+                        or result.get("error")
                         or not isinstance(result.get("feedback_id"), str)
                         or not result["feedback_id"].strip()
                         or result.get("memory_id", memory_id) != memory_id
