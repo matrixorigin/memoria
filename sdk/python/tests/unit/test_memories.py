@@ -238,12 +238,24 @@ def test_fulltext_search_with_structured_filters(
     assert body["branch"] == "experiment"
 
 
-@pytest.mark.parametrize("query", ["", "!!!"])
+@pytest.mark.parametrize("query", ["", "!!!", "____", " ___ !@ "])
 def test_fulltext_search_rejects_empty_token_query(
-    client: MemoriaClient, query: str
+    httpx_mock: HTTPXMock, client: MemoriaClient, query: str
 ) -> None:
     with pytest.raises(MemoriaValidationError, match="query"):
         client.memories.fulltext_search(query)
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize("query", ["_文_", "____ 7", "trace_id", "_ⓐ_"])
+def test_fulltext_search_preserves_searchable_terms(
+    httpx_mock: HTTPXMock, client: MemoriaClient, query: str
+) -> None:
+    httpx_mock.add_response(json=[])
+    client.memories.fulltext_search(query)
+    request = httpx_mock.get_request()
+    assert request is not None
+    assert json.loads(request.content)["query"] == query
 
 
 def test_fulltext_search_rejects_invalid_limit_and_metadata(
@@ -392,7 +404,7 @@ def test_structured_query(httpx_mock: HTTPXMock, client: MemoriaClient) -> None:
         "subject_id": "subject_1",
         "extra_metadata": {"scene": "incident", "rank": 2},
     }
-    httpx_mock.add_response(json={"items": [response], "next_cursor": "next_id"})
+    httpx_mock.add_response(json={"items": [response], "next_cursor": "aB" * 16})
 
     page = client.memories.query(
         extra_metadata_filter={"scene": "incident", "rank": 2},
@@ -403,7 +415,7 @@ def test_structured_query(httpx_mock: HTTPXMock, client: MemoriaClient) -> None:
 
     assert page.items[0].subject_id == "subject_1"
     assert page.items[0].extra_metadata == {"scene": "incident", "rank": 2}
-    assert page.next_cursor == "next_id"
+    assert page.next_cursor == "aB" * 16
     request = httpx_mock.get_request()
     assert request is not None
     assert request.url.path == "/v1/memories/query"

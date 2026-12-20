@@ -47,3 +47,23 @@ test "$(cat "$DOWNLOAD_LOG")" = download
 run_install --dir "$work/custom dir"
 test "$(cat "$INIT_LOG")" = "$work/custom dir/memoria"
 test "$(cat "$DOWNLOAD_LOG")" = download
+
+# PATH setup must still work after leaving the installation directory.
+(
+  cd -P "$work"
+  export SHELL=/bin/bash TERM=dumb
+  target="$(pwd -P)/custom dir"
+  run_install -d './custom dir' > hint.log
+  if ! grep -Fq "export PATH=\"$target:\$PATH\"" hint.log; then
+    echo "Expected an absolute PATH hint for $target" >&2
+    cat hint.log >&2
+    exit 1
+  fi
+  export PATH="$target:$PATH"
+  run_install --dir 'custom dir' > configured.log
+  if grep -Fq 'is not in your PATH' configured.log; then
+    echo 'Reported an already configured absolute path as missing' >&2
+    exit 1
+  fi
+)
+test "$(cat "$DOWNLOAD_LOG")" = download

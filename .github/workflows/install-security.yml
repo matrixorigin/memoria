@@ -5,12 +5,14 @@ on:
     paths:
       - scripts/install.sh
       - scripts/test-install-security.sh
+      - scripts/tests/test_install_confirmation.py
       - .github/workflows/install-security.yml
   push:
     branches: [main]
     paths:
       - scripts/install.sh
       - scripts/test-install-security.sh
+      - scripts/tests/test_install_confirmation.py
       - .github/workflows/install-security.yml
 
 permissions:
@@ -27,3 +29,5 @@ jobs:
           bash -n scripts/test-install-security.sh
       - name: Simulate official and mirrored release downloads
         run: bash scripts/test-install-security.sh scripts/install.sh
+      - name: Test confirmation and standalone upgrade directory
+        run: python3 -m unittest discover -s scripts/tests -p test_install_confirmation.py -v

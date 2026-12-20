@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..exceptions import MemoriaValidationError
 from ..models import Profile
 
 if TYPE_CHECKING:
@@ -11,11 +12,14 @@ if TYPE_CHECKING:
 
 
 def _profile_params(subject_id: str | None, branch: str | None) -> dict[str, str]:
-    return {
-        key: value
-        for key, value in {"subject_id": subject_id, "branch": branch}.items()
-        if value is not None
-    }
+    params: dict[str, str] = {}
+    for key, value in (("subject_id", subject_id), ("branch", branch)):
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise MemoriaValidationError(f"profile.me: {key} must be a non-empty string")
+        params[key] = value
+    return params
 
 
 class ProfileResource:

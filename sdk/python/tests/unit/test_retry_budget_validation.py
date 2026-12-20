@@ -3,6 +3,7 @@
 import math
 from unittest.mock import AsyncMock, Mock
 
+import anyio
 import httpx
 import pytest
 from pytest_httpx import HTTPXMock
@@ -224,3 +225,24 @@ async def test_valid_base_url_preserves_bearer_auth_async(
     async with AsyncMemoriaClient(base_url, API_KEY) as client:
         assert await client.ping()
     assert httpx_mock.get_request().headers["Authorization"] == f"Bearer {API_KEY}"
+
+
+@pytest.mark.parametrize("failure", ["network", "json", "status"])
+def test_retry_backoff_under_trio(
+    monkeypatch: pytest.MonkeyPatch, httpx_mock: HTTPXMock, failure: str
+) -> None:
+    monkeypatch.setattr("memoria._http._backoff", lambda attempt: 0.001)
+    if failure == "network":
+        httpx_mock.add_exception(httpx.ConnectError("unavailable"))
+    elif failure == "json":
+        httpx_mock.add_response(headers={"Content-Type": "application/json"}, content=b"{")
+    else:
+        httpx_mock.add_response(status_code=503)
+    httpx_mock.add_response(json={"items": []}, is_optional=True)
+
+    async def run() -> None:
+        async with AsyncMemoriaClient(BASE_URL, API_KEY, max_retries=1) as client:
+            assert (await client.memories.list()).items == []
+
+    anyio.run(run, backend="trio")
+    assert len(httpx_mock.get_requests()) == 2
