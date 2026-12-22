@@ -1,6 +1,7 @@
 import json
 import threading
 import time
+from contextlib import contextmanager
 
 import httpx
 import pytest
@@ -185,6 +186,53 @@ def test_full_recall_hits_still_take_priority_over_excerpts(factory):
     assert record["memory_id"] == later["memory_id"]
     assert record["content"] == "short fact"
     assert provider.recall_status().count == 1
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["cold", "warm"])
+def test_prefetch_resolves_session_when_taking_cache_snapshot(factory, background):
+    make, server = factory
+    p = make()
+    query = "Recall my current project"
+
+    def retrieve(request, body):
+        return httpx.Response(200, json=[{"subject_id": p._subject, "content": body["session_id"]}])
+
+    server.retrieve_handler = retrieve
+    lock = p._lock
+
+    @contextmanager
+    def switch_before_lookup():
+        # Simulate another caller completing a switch just before we acquire the lock.
+        p._lock = lock
+        p.on_session_switch("session-2")
+        with lock:
+            yield
+
+    p._lock = switch_before_lookup()
+    if background:
+        p.queue_prefetch(query)
+        eventually(lambda: not p._warming)
+    else:
+        assert "session-2" in p.prefetch(query)
+    assert "session-1" in p.prefetch(query, session_id="session-1")
+    assert "session-2" in p.prefetch(query)
+    assert [body["session_id"] for _, _, body, _ in server.calls] == ["session-2", "session-1"]
+
+
+def test_prefetch_keeps_the_selected_session_during_retrieval(factory, monkeypatch):
+    make, server = factory
+    p = make()
+    search = p._search
+
+    def switch_then_search(*args, **kwargs):
+        p.on_session_switch("session-2")
+        return search(*args, **kwargs)
+
+    monkeypatch.setattr(p, "_search", switch_then_search)
+    assert p.prefetch("Recall my current project") == ""
+    assert server.calls[0][2]["session_id"] == "session-1"
+    assert not p._cache
+    assert p.recall_status() is None
 
 
 def test_prefetch_cache_matches_query_and_session(factory):

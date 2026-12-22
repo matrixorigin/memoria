@@ -270,6 +270,9 @@ Explicit tool arguments/results are bounded too.
 Search results exceeding the 30,000-character tool budget are bounded per hit,
 retaining each ID and a marked content excerpt when needed, so an oversized
 leading record cannot hide later matches. Within-budget responses keep full records.
+If a multi-hit response exceeds the 1 MiB HTTP limit before formatting, search and
+automatic recall request just the top hit once more. The search tool marks this
+reduced result with `truncated: true`. The same HTTP limit applies to that one hit.
 Hermes performs its provider
 egress secret redaction before invoking the plugin. Auto capture strips this
 provider's recalled-context wrapper and skips compaction summary messages. It
