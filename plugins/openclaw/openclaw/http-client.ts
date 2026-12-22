@@ -168,6 +168,8 @@ export class MemoriaHttpTransport {
     const items: unknown[] = [];
     const typeFilter = typeof args.memory_type === "string"
       ? `&memory_type=${encodeURIComponent(args.memory_type)}` : "";
+    const sessionFilter = typeof args.session_id === "string" && args.session_id
+      ? `&session_id=${encodeURIComponent(args.session_id)}` : "";
     let cursor: string | null = null;
     const seenCursors = new Set<string>();
     for (let page = 0; page < this.maxListPages && items.length < limit; page++) {
@@ -175,7 +177,7 @@ export class MemoriaHttpTransport {
       const query = cursor
         ? `limit=${pageSize}&cursor=${encodeURIComponent(cursor)}`
         : `limit=${pageSize}`;
-      const data = await this.get(`/v1/memories?${query}${typeFilter}`);
+      const data = await this.get(`/v1/memories?${query}${typeFilter}${sessionFilter}`);
       const rec = this.asRecord(data);
       const pageItems = Array.isArray(rec?.items) ? rec!.items : Array.isArray(data) ? data : null;
       if (pageItems === null) {
@@ -349,6 +351,9 @@ export class MemoriaHttpTransport {
       // invalid metadata must not turn a truncated scan into a complete list.
       if (rec.has_more !== undefined && typeof rec.has_more !== "boolean") {
         throw new Error("Memoria snapshot listing returned invalid has_more");
+      }
+      if (rec.offset !== undefined && rec.offset !== offset) {
+        throw new Error("Memoria snapshot listing returned an unexpected offset");
       }
       const items = rec.snapshots;
       snapshots.push(...items);
