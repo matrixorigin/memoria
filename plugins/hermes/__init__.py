@@ -80,6 +80,10 @@ def _write_response(content):
 
 def _turn_saved_ids(messages, subject):
     """Collect this turn's confirmed writes and deletions for capture exclusions."""
+
+    def valid_id(value):
+        return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value)
+
     turn = []
     for message in messages or []:
         if not isinstance(message, dict):
@@ -87,7 +91,7 @@ def _turn_saved_ids(messages, subject):
         if message.get("role") == "user":
             turn = []
         turn.append(message)
-    receipt_fields, saved = {}, []
+    receipt_tools, saved = {}, []
     for message in turn:
         if message.get("role") == "assistant":
             calls = message.get("tool_calls")
@@ -102,14 +106,12 @@ def _turn_saved_ids(messages, subject):
                 }:
                     call_id = call.get("id")
                     if isinstance(call_id, str):
-                        receipt_fields[call_id] = (
-                            "deleted" if function["name"] == "memoria_forget" else "memory_id"
-                        )
+                        receipt_tools[call_id] = function["name"]
         call_id = message.get("tool_call_id")
         if (
             message.get("role") != "tool"
             or not isinstance(call_id, str)
-            or call_id not in receipt_fields
+            or call_id not in receipt_tools
         ):
             continue
         try:
@@ -121,12 +123,15 @@ def _turn_saved_ids(messages, subject):
         result = response.get("result")
         if not isinstance(result, dict) or result.get("subject_id") != subject:
             continue
-        memory_id = result.get(receipt_fields[call_id])
-        if (
-            isinstance(memory_id, str)
-            and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", memory_id)
-            and memory_id not in saved
-        ):
+        tool = receipt_tools[call_id]
+        memory_id = result.get("deleted" if tool == "memoria_forget" else "memory_id")
+        if not valid_id(memory_id):
+            continue
+        if tool == "memoria_update":
+            previous = result.get("previous_memory_id")
+            if valid_id(previous) and previous not in saved:
+                saved.append(previous)
+        if memory_id not in saved:
             saved.append(memory_id)
     return saved
 
@@ -700,6 +705,9 @@ class MemoriaMemoryProvider(MemoryProvider):
                 # 1,500-char preview as well as its 8,000-char per-result floor.
                 # Do not echo content/metadata that could hide the successful ID.
                 receipt = {"memory_id": result["memory_id"], "subject_id": self._subject}
+                if tool_name == "memoria_update":
+                    # Capture also needs the verified ID superseded by this correction.
+                    receipt["previous_memory_id"] = memory_id
                 if result.get("memory_type") in TYPES:
                     receipt["memory_type"] = result["memory_type"]
                 return json.dumps({"success": True, "result": receipt}, ensure_ascii=False)

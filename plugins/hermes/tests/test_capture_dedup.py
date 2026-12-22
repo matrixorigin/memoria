@@ -1,8 +1,12 @@
 import json
+import time
+from email.utils import formatdate
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from conftest import eventually, plugin
+from memoria_hermes import client as api_client
 from test_provider import call
 
 
@@ -113,6 +117,29 @@ def test_current_turn_write_ids_are_correlated_and_deduplicated(tool):
     assert plugin._turn_saved_ids(messages, "subject") == []
 
 
+def test_only_confirmed_updates_can_exclude_the_previous_id():
+    messages = write_messages("subject", tool="memoria_update")
+    receipt = json.loads(messages[2]["content"])
+    result = receipt["result"]
+    result["previous_memory_id"] = "old"
+    messages[2]["content"] = json.dumps(receipt)
+    assert plugin._turn_saved_ids(messages, "subject") == ["old", result["memory_id"]]
+    assert plugin._turn_saved_ids(messages, "other") == []
+    assert plugin._turn_saved_ids(messages + [{"role": "user"}], "subject") == []
+    messages[1]["tool_calls"][0]["function"]["name"] = "memoria_store"
+    assert plugin._turn_saved_ids(messages, "subject") == [result["memory_id"]]
+    messages[1]["tool_calls"][0]["function"]["name"] = "memoria_update"
+    messages[2]["content"] = json.dumps({**receipt, "success": False})
+    assert plugin._turn_saved_ids(messages, "subject") == []
+    result["previous_memory_id"] = "bad id"
+    messages[2]["content"] = json.dumps(receipt)
+    assert plugin._turn_saved_ids(messages, "subject") == [result["memory_id"]]
+    result["previous_memory_id"] = "old"
+    del result["memory_id"]
+    messages[2]["content"] = json.dumps(receipt)
+    assert plugin._turn_saved_ids(messages, "subject") == []
+
+
 @pytest.mark.parametrize("tool", ["memoria_store", "memoria_update"])
 def test_oversized_write_response_keeps_receipt_through_capture(factory, tool):
     make, server = factory
@@ -133,14 +160,17 @@ def test_oversized_write_response_keeps_receipt_through_capture(factory, tool):
     assert server.memories[result["memory_id"]]["content"] == content
     messages = write_messages(p._subject, tool=tool)
     messages[2]["content"] = raw  # Use the actual response, not a fabricated receipt.
-    assert plugin._turn_saved_ids(messages, p._subject) == [result["memory_id"]]
+    expected = [result["memory_id"]]
+    if tool == "memoria_update":
+        expected.insert(0, args["memory_id"])
+    assert plugin._turn_saved_ids(messages, p._subject) == expected
     p.sync_turn(messages[0]["content"], "Saved", messages=messages)
     eventually(lambda: p._outbox.counts(p._binding) == {"done": 1})
     observes = [(path, body) for _, path, body, _ in server.calls if "/observe" in path]
     assert len(observes) == 1
     path, payload = observes[0]
     assert path == "/v1/observe/deduplicated"
-    assert payload["exclude_memory_ids"] == [result["memory_id"]]
+    assert payload["exclude_memory_ids"] == expected
 
 
 @pytest.mark.parametrize("case", ["failed", "other_subject", "search", "unmatched", "malformed"])
@@ -236,10 +266,12 @@ def test_real_host_tool_budgets_preserve_write_exclusions(factory, tool, process
         observes = [(path, body) for _, path, body, _ in server.calls if "/observe" in path]
         assert len(observes) == 1
         path, payload = observes[0]
-        assert (path, payload.get("exclude_memory_ids")) == (
-            "/v1/observe/deduplicated",
-            [result["memory_id"]],
-        )
+        assert path == "/v1/observe/deduplicated"
+        expected = [result["memory_id"]]
+        if tool == "memoria_update":
+            expected.insert(0, args["memory_id"])
+        assert payload["exclude_memory_ids"] == expected
+        assert payload["messages"] == [messages[0], messages[-1]]
         assert len(raw) < 1500
         assert "content" not in result
     finally:
@@ -323,6 +355,7 @@ def test_store_then_update_reports_both_real_tool_result_ids(factory):
     update_messages = write_messages(
         p._subject, tool="memoria_update", memory_id=updated["result"]["memory_id"]
     )[1:]
+    update_messages[1]["content"] = json.dumps(updated)
     update_messages[0]["tool_calls"][0]["id"] = "update-1"
     update_messages[1]["tool_call_id"] = "update-1"
     messages.extend(update_messages)
@@ -376,6 +409,75 @@ def test_extraction_failure_is_pending_and_recovers_automatically(factory):
     eventually(lambda: p._outbox.counts(p._binding) == {"done": 1})
     assert len(server.calls) == 2
     assert server.calls[0][2] == server.calls[1][2]
+
+
+@pytest.mark.parametrize(
+    "retry_after, delay",
+    [
+        ("120", 120),
+        (formatdate(1_700_000_120, usegmt=True), 120),
+        ("999999", 86400),
+        ("bad date", 1),
+        ("0", 1),
+    ],
+)
+def test_extraction_retry_after_is_persisted(factory, monkeypatch, retry_after, delay):
+    # Freeze the adapter and outbox clocks without changing the host or HTTPX clock.
+    now = 1_700_000_000
+    clock = SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr("memoria_hermes.client.time", clock)
+    monkeypatch.setattr("memoria_hermes.outbox.time", clock)
+    make, server = factory
+    server.observe_handler = lambda request, body: httpx.Response(
+        503,
+        headers={
+            "X-Memoria-Observe-Deduplicated": "1",
+            "X-Memoria-Observe-Error": "extraction_unavailable",
+            "Retry-After": retry_after,
+        },
+    )
+    p = make(auto_capture=True)
+    messages = write_messages(p._subject)
+    p.sync_turn(messages[0]["content"], "saved", messages=messages)
+
+    def scheduled():
+        with p._outbox.db() as db:
+            return db.execute(
+                "SELECT next_attempt_at FROM events "
+                "WHERE state='pending' AND error='observe_extraction_unavailable'"
+            ).fetchone()
+
+    eventually(scheduled)
+    assert scheduled()[0] == now + delay
+    assert len(server.calls) == 1
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="requires per-process timezone")
+@pytest.mark.parametrize("local_zone", ["UTC+07", "UTC-07"])
+def test_asctime_retry_after_uses_utc(monkeypatch, local_zone):
+    now = 1_700_000_000
+    header = time.asctime(time.gmtime(now + 120))
+
+    try:
+        with monkeypatch.context() as local:
+            local.setenv("TZ", local_zone)
+            time.tzset()
+            local.setattr(api_client, "time", SimpleNamespace(time=lambda: now))
+            assert api_client._retry_after(header) == 120
+    finally:
+        time.tzset()
+
+
+def test_retry_after_alone_does_not_replay_an_uncertain_write(factory):
+    make, server = factory
+    server.observe_handler = lambda request, body: httpx.Response(
+        503, headers={"Retry-After": "120"}
+    )
+    p = make(auto_capture=True)
+    messages = write_messages(p._subject)
+    p.sync_turn(messages[0]["content"], "saved", messages=messages)
+    eventually(lambda: p._outbox.counts(p._binding) == {"uncertain": 1})
+    assert len(server.calls) == 1
 
 
 def test_next_turn_without_explicit_write_uses_existing_observe(factory):
