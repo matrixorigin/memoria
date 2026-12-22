@@ -130,7 +130,7 @@ class SnapshotsResource:
     ) -> list[Snapshot]:
         """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
         params = _snapshot_list_params(limit, offset, include_safety, resolve_memory_counts)
-        data = self._client._request("GET", "/v1/snapshots", params=params)
+        data = self._client._request("GET", "/v1/snapshots", params=params, reject_empty_json=True)
         return _parse_snapshot_list(data)
 
     def rollback(self, name: str) -> None:
@@ -197,7 +197,9 @@ class AsyncSnapshotsResource:
     ) -> list[Snapshot]:
         """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
         params = _snapshot_list_params(limit, offset, include_safety, resolve_memory_counts)
-        data = await self._client._arequest("GET", "/v1/snapshots", params=params)
+        data = await self._client._arequest(
+            "GET", "/v1/snapshots", params=params, reject_empty_json=True
+        )
         return _parse_snapshot_list(data)
 
     async def rollback(self, name: str) -> None:
