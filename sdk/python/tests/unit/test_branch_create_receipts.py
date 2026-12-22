@@ -17,6 +17,8 @@ BAD_RESPONSES: list[Any] = [
     {},
     {"error": "storage failed"},
     {"name": BRANCH, "error": "storage failed"},
+    {"name": BRANCH, "success": False},
+    {"result": f"Created branch '{BRANCH}'", "success": False},
     {"name": BRANCH, "result": "storage failed"},
     {"name": "wrong-branch"},
     {"result": "storage failed"},
@@ -29,6 +31,8 @@ BAD_RESPONSES: list[Any] = [
 GOOD_RESPONSES: list[dict[str, Any]] = [
     {"result": f"Created branch '{BRANCH}'"},
     {"name": BRANCH, "active": False},
+    {"name": BRANCH, "success": True},
+    {"result": f"Created branch '{BRANCH}'", "success": True},
 ]
 
 
@@ -41,11 +45,11 @@ def assert_single_creation_request(httpx_mock: HTTPXMock) -> None:
 
 
 @pytest.mark.parametrize("payload", BAD_RESPONSES)
-def test_sync_branch_create_rejects_malformed_receipt(
-    httpx_mock: HTTPXMock, payload: Any
-) -> None:
+def test_sync_branch_create_rejects_malformed_receipt(httpx_mock: HTTPXMock, payload: Any) -> None:
     httpx_mock.add_response(status_code=201, json=payload)
-    with MemoriaClient(BASE_URL, "synthetic-key", max_retries=0) as client:
+    with MemoriaClient(
+        BASE_URL, "synthetic-key", max_retries=1, retry_unsafe_writes=True
+    ) as client:
         with pytest.raises(MemoriaConnectionError, match="Invalid branch creation response"):
             client.branches.create(BRANCH)
     assert_single_creation_request(httpx_mock)
@@ -57,7 +61,9 @@ async def test_async_branch_create_rejects_malformed_receipt(
     httpx_mock: HTTPXMock, payload: Any
 ) -> None:
     httpx_mock.add_response(status_code=201, json=payload)
-    async with AsyncMemoriaClient(BASE_URL, "synthetic-key", max_retries=0) as client:
+    async with AsyncMemoriaClient(
+        BASE_URL, "synthetic-key", max_retries=1, retry_unsafe_writes=True
+    ) as client:
         with pytest.raises(MemoriaConnectionError, match="Invalid branch creation response"):
             await client.branches.create(BRANCH)
     assert_single_creation_request(httpx_mock)

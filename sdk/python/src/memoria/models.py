@@ -273,8 +273,8 @@ class Branch:
     def from_dict(cls, d: dict[str, Any]) -> Branch:
         d = _require_object(d, "branch")
         name = d.get("name")
-        if not isinstance(name, str):
-            raise MemoriaResponseError("Invalid branch response: name must be a string")
+        if not isinstance(name, str) or not name:
+            raise MemoriaResponseError("Invalid branch response: name must be a non-empty string")
         active = d.get("active", False)
         if not isinstance(active, bool):
             raise MemoriaResponseError("Invalid branch response: active must be a boolean")
