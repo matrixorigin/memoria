@@ -8,7 +8,7 @@ Both clients expose identical resource attributes:
   .governance — run / consolidate / reflect
 
 Top-level helpers:
-  .ping()     — returns True or raises MemoriaConnectionError
+  .ping()     — checks the /health acknowledgement and raises MemoriaError on failure
   .observe()  — session observation (automatic memory extraction)
   .close() / .aclose()  — explicit connection pool teardown
   Context-manager support: `with` / `async with`
@@ -22,7 +22,12 @@ from typing import Any
 import httpx
 
 from ._http import _DEFAULT_MAX_RETRIES, _DEFAULT_TIMEOUT, _build_headers, _HttpTransport
-from .exceptions import MemoriaAPIError, MemoriaConnectionError, MemoriaValidationError
+from .exceptions import (
+    MemoriaAPIError,
+    MemoriaConnectionError,
+    MemoriaResponseError,
+    MemoriaValidationError,
+)
 from .models import ObserveResult
 from .resources.branches import AsyncBranchesResource, BranchesResource
 from .resources.governance import AsyncGovernanceResource, GovernanceResource
@@ -48,6 +53,19 @@ def _observe_exclusions(ids: list[str]) -> list[str]:
                 "exclude_memory_ids entries must be 1 to 200 ASCII letters, digits, '_' or '-'"
             )
     return snapshot
+
+
+def _check_health_response(data: Any) -> bool:
+    # Preserve the existing empty-success contract (204, empty 200 or JSON null).
+    if data is None:
+        return True
+    if isinstance(data, dict) and (data.get("success") is False or data.get("error")):
+        raise MemoriaResponseError("Invalid health response: explicit failure")
+    # A proxy can serve its own HTML page with HTTP 200 on an unknown route.
+    status = data.get("status") if isinstance(data, dict) else data
+    if not isinstance(status, str) or status.strip().lower() != "ok":
+        raise MemoriaResponseError("Invalid health response: expected 'ok' or a status of 'ok'")
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -110,19 +128,20 @@ class MemoriaClient(_HttpTransport):
     # ------------------------------------------------------------------
 
     def ping(self) -> bool:
-        """Return True if the Memoria API is reachable.
+        """Return True when the Memoria health endpoint acknowledges the request.
 
         Raises:
             MemoriaConnectionError: network unreachable or timeout.
             MemoriaAPIError: server responded with an HTTP error (e.g. 401, 404).
+            MemoriaResponseError: unrecognized health response on HTTP success.
         """
         try:
-            self._request("GET", "/health")
-            return True
+            data = self._request("GET", "/health")
         except (MemoriaConnectionError, MemoriaAPIError):
             raise
         except Exception as exc:
             raise MemoriaConnectionError(str(exc)) from exc
+        return _check_health_response(data)
 
     def observe(
         self,
@@ -227,19 +246,20 @@ class AsyncMemoriaClient(_HttpTransport):
     # ------------------------------------------------------------------
 
     async def ping(self) -> bool:
-        """Return True if the Memoria API is reachable.
+        """Return True when the Memoria health endpoint acknowledges the request.
 
         Raises:
             MemoriaConnectionError: network unreachable or timeout.
             MemoriaAPIError: server responded with an HTTP error (e.g. 401, 404).
+            MemoriaResponseError: unrecognized health response on HTTP success.
         """
         try:
-            await self._arequest("GET", "/health")
-            return True
+            data = await self._arequest("GET", "/health")
         except (MemoriaConnectionError, MemoriaAPIError):
             raise
         except Exception as exc:
             raise MemoriaConnectionError(str(exc)) from exc
+        return _check_health_response(data)
 
     async def observe(
         self,
