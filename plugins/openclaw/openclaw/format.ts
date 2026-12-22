@@ -16,7 +16,10 @@ export function truncateText(text: string, maxChars = 160): string {
   if (text.length <= maxChars) {
     return text;
   }
-  return `${text.slice(0, Math.max(0, maxChars - 3))}...`;
+  const end = Math.max(0, maxChars - 3);
+  // A supplementary code point starting at the last slot needs two UTF-16 units.
+  const splitsPair = (text.codePointAt(end - 1) ?? 0) > 0xffff;
+  return `${text.slice(0, splitsPair ? end - 1 : end)}...`;
 }
 
 function renderMemoryBadge(memory: MemoriaMemoryRecord): string {

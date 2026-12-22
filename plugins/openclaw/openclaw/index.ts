@@ -95,6 +95,13 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function setupConfigObject(value: unknown, field: string): Record<string, unknown> {
+  if (value === undefined) return {};
+  const record = asRecord(value);
+  if (!record) throw new Error(`Invalid config: ${field} must be an object`);
+  return record;
+}
+
 function extractTextContent(content: unknown): string {
   if (typeof content === "string") {
     return content.trim();
@@ -1570,6 +1577,7 @@ const plugin = {
               userId,
               query: String(query),
               topK,
+              memoryTypes: config.retrieveMemoryTypes,
               includeCrossSession: config.includeCrossSession,
             });
             printJson({
@@ -1667,15 +1675,16 @@ const plugin = {
             const fs = await import("node:fs");
             let data: Record<string, unknown> = {};
             if (fs.existsSync(configFile)) {
-              data = JSON.parse(fs.readFileSync(configFile, "utf8"));
+              data = setupConfigObject(JSON.parse(fs.readFileSync(configFile, "utf8")), "root");
             } else {
               const dir = path.dirname(configFile);
               fs.mkdirSync(dir, { recursive: true });
             }
-            const plugins = (data.plugins ?? {}) as Record<string, unknown>;
-            const entries = (plugins.entries ?? {}) as Record<string, unknown>;
-            const entry = (entries.thememoria ?? {}) as Record<string, unknown>;
-            const pluginConfig = (entry.config ?? {}) as Record<string, unknown>;
+            const plugins = setupConfigObject(data.plugins, "plugins");
+            const entries = setupConfigObject(plugins.entries, "plugins.entries");
+            const entry = setupConfigObject(entries.thememoria, "plugins.entries.thememoria");
+            const pluginConfig = setupConfigObject(entry.config, "plugins.entries.thememoria.config");
+            const slots = setupConfigObject(plugins.slots, "plugins.slots");
             pluginConfig.backend = "api";
             pluginConfig.apiUrl = apiUrl;
             pluginConfig.apiKey = apiKey;
@@ -1684,7 +1693,6 @@ const plugin = {
             entry.config = pluginConfig;
             entries.thememoria = entry;
             plugins.entries = entries;
-            const slots = (plugins.slots ?? {}) as Record<string, unknown>;
             slots.memory = "thememoria";
             plugins.slots = slots;
             data.plugins = plugins;
@@ -1733,6 +1741,7 @@ const plugin = {
               userId,
               query: String(query),
               topK,
+              memoryTypes: config.retrieveMemoryTypes,
               includeCrossSession: config.includeCrossSession,
             });
             printJson({
