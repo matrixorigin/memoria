@@ -112,6 +112,13 @@ class Client:
                     body.extend(chunk)
                     if len(body) > 1024 * 1024:
                         raise APIError("response_too_large", uncertain=mutation)
+                # delete_memory confirms deletion only with an empty 204 response.
+                if (
+                    method == "DELETE"
+                    and path.startswith("/v1/memories/")
+                    and (r.status_code != 204 or body)
+                ):
+                    raise APIError("invalid_delete_response", uncertain=True)
                 if not body:
                     return None
                 try:

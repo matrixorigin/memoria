@@ -61,6 +61,11 @@ def _observe_path(payload: dict) -> str:
     return "/v1/observe"
 
 
+def _reports_failure(receipt: dict) -> bool:
+    # Ordinary memory receipts omit success. An explicit failure overrides any returned IDs.
+    return receipt.get("success") is False or bool(receipt.get("error"))
+
+
 def _write_response(content):
     """Decode JSON or a complete compact receipt in the tested host's preview.
 
@@ -551,9 +556,14 @@ class MemoriaMemoryProvider(MemoryProvider):
                     path = _observe_path(payload)
                     result = self._writer.request("POST", path, json=payload)
                     # Marking the event done clears its only recoverable payload.
-                    memories = result.get("memories") if isinstance(result, dict) else None
+                    memories = (
+                        result.get("memories")
+                        if isinstance(result, dict) and not _reports_failure(result)
+                        else None
+                    )
                     if not isinstance(memories, list) or any(
                         not isinstance(item, dict)
+                        or _reports_failure(item)
                         or not isinstance(item.get("memory_id"), str)
                         or not item["memory_id"].strip()
                         for item in memories
@@ -682,11 +692,23 @@ class MemoriaMemoryProvider(MemoryProvider):
                     result = self._read.request(
                         "POST", path + "/feedback", json={"signal": args["signal"]}
                     )
+                    # Older receipts contain only the ID. Check echoed fields when present.
+                    if (
+                        not isinstance(result, dict)
+                        or result.get("success") is False
+                        or result.get("error")
+                        or not isinstance(result.get("feedback_id"), str)
+                        or not result["feedback_id"].strip()
+                        or result.get("memory_id", memory_id) != memory_id
+                        or result.get("signal", args["signal"]) != args["signal"]
+                    ):
+                        raise APIError("invalid_mutation_response", uncertain=True)
             if tool_name in {"memoria_store", "memoria_update"} and (
                 not isinstance(result, dict)
                 or not isinstance(result.get("memory_id"), str)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", result["memory_id"])
                 or result.get("subject_id") != self._subject
+                or _reports_failure(result)
             ):
                 raise APIError("invalid_mutation_response", uncertain=True)
             if write:
