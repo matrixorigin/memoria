@@ -23,6 +23,10 @@ class MemoriaAPIError(MemoriaError):
         self.detail = detail
         super().__init__(f"HTTP {status_code}: {detail}")
 
+    def __reduce__(self) -> tuple[type[MemoriaAPIError], tuple[int, str], dict[str, object]]:
+        # Exception.args contains the formatted message, not our two constructor arguments.
+        return type(self), (self.status_code, self.detail), self.__dict__
+
 
 class MemoriaAuthError(MemoriaAPIError):
     """HTTP 401 — invalid / expired API key, or rate-limit exceeded (same status code)."""
