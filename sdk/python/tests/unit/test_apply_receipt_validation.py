@@ -1,9 +1,11 @@
-"""Branch apply responses must preserve memory IDs without coercing malformed receipts."""
+"""Validate memory IDs in branch apply selections and receipts."""
+
+import json
 
 import pytest
 from pytest_httpx import HTTPXMock
 
-from memoria import AsyncMemoriaClient, MemoriaClient, MemoriaResponseError
+from memoria import AsyncMemoriaClient, MemoriaClient, MemoriaResponseError, MemoriaValidationError
 from memoria.models import ApplyResult
 
 _FIELDS = (
@@ -68,3 +70,58 @@ async def test_async_apply_rejects_incomplete_success_receipt(
     httpx_mock.add_response(method="POST", json={"applied_adds": ["memory-1"]})
     with pytest.raises(MemoriaResponseError, match="applied_updates"):
         await async_client.branches.apply("feature", adds=["memory-1"])
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "field, entries",
+    [
+        ("adds", ["m1", ""]),
+        ("removes", [""]),
+        ("removes", "m2"),
+        ("adds", ["m1", None]),
+        ("accept_branch_conflicts", [""]),
+        ("updates", [{"old_id": "", "new_id": "m2"}]),
+        ("updates", [{"old_id": "m2", "new_id": ""}]),
+        ("updates", [{"old_id": "m2"}]),
+        ("updates", [None]),
+    ],
+)
+async def test_apply_rejects_empty_ids_before_any_partial_write(
+    sync_client, async_client, httpx_mock, use_async, field, entries
+):
+    selection = {"adds": ["m1"], field: entries}
+    receipt = {name: [] for name in _FIELDS}
+    receipt["applied_adds"] = ["m1"]
+    httpx_mock.add_response(json=receipt, is_optional=True)
+    with pytest.raises(MemoriaValidationError, match=field):
+        if use_async:
+            await async_client.branches.apply("feature", **selection)
+        else:
+            sync_client.branches.apply("feature", **selection)
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {},
+        {"adds": [], "removes": [], "updates": [], "accept_branch_conflicts": []},
+        {
+            "adds": ["m1", "m2"],
+            "removes": ["m3"],
+            "updates": [{"old_id": "m4", "new_id": "m5"}],
+            "accept_branch_conflicts": ["m6"],
+        },
+    ],
+)
+async def test_apply_preserves_valid_selections(
+    sync_client, async_client, httpx_mock, use_async, selection
+):
+    httpx_mock.add_response(json={name: [] for name in _FIELDS})
+    if use_async:
+        await async_client.branches.apply("feature", **selection)
+    else:
+        sync_client.branches.apply("feature", **selection)
+    assert json.loads(httpx_mock.get_request().content) == selection

@@ -17,6 +17,7 @@ NAMES = [
     (".", b"%2E"),
     ("..", b"%2E%2E"),
     ("simple-name", b"simple-name"),
+    (" a ", b"%20a%20"),
 ]
 OPERATIONS = [
     ("checkout", b"/checkout", {}),
@@ -127,3 +128,17 @@ async def test_async_diff_items_does_not_report_the_first_page_as_a_later_page(c
         with pytest.raises(MemoriaValidationError, match="cursor"):
             await client.branches.diff_items("experiment", limit=1, cursor=cursor)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("operation,suffix,kwargs", [*OPERATIONS, ("create", b"", {})])
+@pytest.mark.parametrize("name", ["", None, b"main"])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_invalid_branch_name_never_sent(
+    sync_client, async_client, httpx_mock, operation, suffix, kwargs, name, asynchronous
+):
+    with pytest.raises(MemoriaValidationError, match="branch name"):
+        if asynchronous:
+            await getattr(async_client.branches, operation)(name, **kwargs)
+        else:
+            getattr(sync_client.branches, operation)(name, **kwargs)
+    assert not httpx_mock.get_requests()

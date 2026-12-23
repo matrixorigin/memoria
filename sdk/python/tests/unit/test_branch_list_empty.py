@@ -75,3 +75,20 @@ async def test_async_branch_list_rejects_invalid_name(async_client, httpx_mock):
     httpx_mock.add_response(json=[{"name": []}])
     with pytest.raises(MemoriaResponseError, match="name"):
         await async_client.branches.list()
+
+
+def test_branch_list_rejects_empty_active_name(sync_client, httpx_mock):
+    httpx_mock.add_response(json={"branches": [{"name": "main"}, {"name": "", "active": True}]})
+    with pytest.raises(MemoriaResponseError, match="name"):
+        sync_client.branches.list()
+
+
+async def test_async_branch_list_rejects_empty_legacy_name(async_client, httpx_mock):
+    httpx_mock.add_response(json=[{"name": ""}])
+    with pytest.raises(MemoriaResponseError, match="name"):
+        await async_client.branches.list()
+
+
+def test_branch_list_preserves_display_name(sync_client, httpx_mock):
+    httpx_mock.add_response(json={"branches": [{"name": " work "}]})
+    assert sync_client.branches.list()[0].name == " work "

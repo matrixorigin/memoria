@@ -291,7 +291,8 @@ client.branches.checkout(name="experiment_1")
 diff = client.branches.diff(name="experiment_1")
 
 # diff_items: bounded per-category preview — GET /v1/branches/{name}/diff-items
-# limit defaults to 100 (max 500 per category); the REST API has no cursor pagination.
+# Omit limit or use None for 100 per category. Explicit limits must be integers
+# from 1 to 500. Invalid limits raise MemoriaValidationError before dispatch.
 # A non-None cursor raises MemoriaValidationError rather than returning the same preview.
 items = client.branches.diff_items(name="experiment_1", limit=50)
 
