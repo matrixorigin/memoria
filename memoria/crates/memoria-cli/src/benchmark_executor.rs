@@ -1,3 +1,4 @@
+use super::benchmark_schema::StepAction;
 use crate::benchmark::{
     AssertionResult, MemoryAssertion, Scenario, ScenarioExecution, ScenarioStep, StepResult,
 };
@@ -184,10 +185,10 @@ impl BenchmarkExecutor {
     }
 
     fn run_step(&self, client: &Client, step: &ScenarioStep, session_id: &str) -> StepResult {
-        let action = step.action.clone();
+        let action = step.action.to_string();
         let result = (|| -> anyhow::Result<()> {
-            match action.as_str() {
-                "store" => {
+            match step.action {
+                StepAction::Store => {
                     self.store(
                         client,
                         step.content.as_deref().unwrap_or(""),
@@ -198,7 +199,7 @@ impl BenchmarkExecutor {
                         step.trust_tier.as_deref(),
                     )?;
                 }
-                "retrieve" => {
+                StepAction::Retrieve => {
                     self.retrieve(
                         client,
                         step.query.as_deref().unwrap_or(""),
@@ -206,14 +207,14 @@ impl BenchmarkExecutor {
                         step.top_k.unwrap_or(5),
                     )?;
                 }
-                "search" => {
+                StepAction::Search => {
                     client
                         .post(format!("{}/v1/memories/search", self.base_url))
                         .json(&json!({"query": step.query, "top_k": step.top_k.unwrap_or(10)}))
                         .send()?
                         .error_for_status()?;
                 }
-                "correct" => {
+                StepAction::Correct => {
                     client
                         .post(format!("{}/v1/memories/correct", self.base_url))
                         .json(&json!({"query": step.query, "new_content": step.content,
@@ -221,7 +222,7 @@ impl BenchmarkExecutor {
                         .send()?
                         .error_for_status()?;
                 }
-                "purge" => {
+                StepAction::Purge => {
                     let mut body = json!({"reason": step.reason.as_deref().unwrap_or("benchmark")});
                     if let Some(t) = &step.topic {
                         body["topic"] = json!(t);
@@ -232,7 +233,6 @@ impl BenchmarkExecutor {
                         .send()?
                         .error_for_status()?;
                 }
-                _ => {}
             }
             Ok(())
         })();

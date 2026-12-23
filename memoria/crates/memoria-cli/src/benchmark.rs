@@ -20,6 +20,7 @@ pub use benchmark_scoring::{score_dataset, score_scenario};
 #[allow(unused_imports)]
 pub use benchmark_taxonomy::{official_category, scenario_question_type, scenario_source_family};
 
+use benchmark_schema::StepAction;
 use std::collections::HashSet;
 
 /// Scenario IDs that collapse to the same execution namespace.
@@ -69,21 +70,22 @@ pub fn validate_dataset(content: &str) -> Vec<String> {
             }
         }
         for (i, step) in s.steps.iter().enumerate() {
-            match step.action.as_str() {
-                "retrieve" | "search" if step.query.is_none() => errors.push(format!(
-                    "{}: step[{i}] {} requires query",
-                    s.scenario_id, step.action
-                )),
-                "store" if step.content.is_none() => errors.push(format!(
+            match step.action {
+                StepAction::Retrieve | StepAction::Search if step.query.is_none() => {
+                    errors.push(format!(
+                        "{}: step[{i}] {} requires query",
+                        s.scenario_id, step.action
+                    ))
+                }
+                StepAction::Store if step.content.is_none() => errors.push(format!(
                     "{}: step[{i}] store requires content",
                     s.scenario_id
                 )),
-                "correct" if step.content.is_none() || step.query.is_none() => {
-                    errors.push(format!(
+                StepAction::Correct if step.content.is_none() || step.query.is_none() => errors
+                    .push(format!(
                         "{}: step[{i}] correct requires content+query",
                         s.scenario_id
-                    ))
-                }
+                    )),
                 _ => {}
             }
         }
@@ -235,6 +237,59 @@ mod tests {
             })
             .collect();
         json!({"dataset_id": "d", "version": "1", "scenarios": scenarios}).to_string()
+    }
+
+    fn dataset_with_steps(steps: serde_json::Value) -> String {
+        let mut dataset: serde_json::Value =
+            serde_json::from_str(&dataset_json(&["case"])).unwrap();
+        dataset["scenarios"][0]["steps"] = steps;
+        dataset.to_string()
+    }
+
+    #[test]
+    fn validate_reports_misspelled_benchmark_step() {
+        let dataset = dataset_with_steps(json!([{"action": "retrive", "query": "q"}]));
+        let errors = validate_dataset(&dataset);
+        assert!(errors.iter().any(|e| e.contains("retrive")), "{errors:?}");
+    }
+
+    #[test]
+    fn execution_dataset_refuses_misspelled_benchmark_step_before_setup() {
+        let dataset = dataset_with_steps(json!([{"action": "retrive", "query": "q"}]));
+        assert!(serde_json::from_str::<ScenarioDataset>(&dataset).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_blank_and_mixed_case_actions() {
+        for action in ["", " ", "Retrieve", "search "] {
+            let dataset = dataset_with_steps(json!([{"action": action, "query": "q"}]));
+            assert!(!validate_dataset(&dataset).is_empty(), "{action:?}");
+            assert!(
+                serde_json::from_str::<ScenarioDataset>(&dataset).is_err(),
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn execution_rejects_unknown_step_after_a_valid_step() {
+        let dataset = dataset_with_steps(json!([
+            {"action": "retrieve", "query": "q"},
+            {"action": "retreive", "query": "q"}
+        ]));
+        assert!(serde_json::from_str::<ScenarioDataset>(&dataset).is_err());
+    }
+
+    #[test]
+    fn validate_accepts_all_supported_benchmark_steps() {
+        let dataset = dataset_with_steps(json!([
+            {"action": "store", "content": "m"},
+            {"action": "retrieve", "query": "m"},
+            {"action": "search", "query": "m"},
+            {"action": "correct", "query": "m", "content": "updated"},
+            {"action": "purge", "topic": "test"}
+        ]));
+        assert!(validate_dataset(&dataset).is_empty());
     }
 
     #[test]

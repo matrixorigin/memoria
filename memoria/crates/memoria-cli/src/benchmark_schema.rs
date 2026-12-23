@@ -51,9 +51,33 @@ fn default_semantic() -> String {
     "semantic".into()
 }
 
+/// A dataset is parsed before benchmark setup. Reject typos here so they can
+/// neither trigger unrelated setup work nor count as successful no-op steps.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StepAction {
+    Store,
+    Retrieve,
+    Search,
+    Correct,
+    Purge,
+}
+
+impl std::fmt::Display for StepAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Store => "store",
+            Self::Retrieve => "retrieve",
+            Self::Search => "search",
+            Self::Correct => "correct",
+            Self::Purge => "purge",
+        })
+    }
+}
+
 #[derive(Deserialize)]
 pub struct ScenarioStep {
-    pub action: String,
+    pub action: StepAction,
     pub content: Option<String>,
     pub memory_type: Option<String>,
     pub query: Option<String>,
