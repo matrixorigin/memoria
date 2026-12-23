@@ -52,12 +52,25 @@ def _validate_delete_names(name: str | None, names: list[str] | None) -> None:
 
 def _parse_created_snapshot(data: Any) -> Snapshot:
     if isinstance(data, dict):
+        if data.get("success") is False or data.get("error"):
+            raise MemoriaResponseError("Invalid snapshot creation response: explicit failure")
         name = data.get("name")
         if not isinstance(name, str) or not name.strip():
             raise MemoriaResponseError(
                 "Invalid snapshot creation response: expected a non-blank name"
             )
     return Snapshot.from_dict(data)
+
+
+def _check_rollback_response(data: Any, name: str) -> None:
+    # Preserve legacy acknowledgements. The transport maps 204, empty bodies
+    # and JSON null to None. A named receipt must confirm this exact snapshot.
+    if data is None or data == {"status": "ok"}:
+        return
+    if data != {"result": f"Rolled back to snapshot '{name}'"}:
+        raise MemoriaResponseError(
+            "Invalid snapshot rollback response; verify state before retrying"
+        )
 
 
 def _snapshot_list_params(
@@ -130,11 +143,12 @@ class SnapshotsResource:
     ) -> list[Snapshot]:
         """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
         params = _snapshot_list_params(limit, offset, include_safety, resolve_memory_counts)
-        data = self._client._request("GET", "/v1/snapshots", params=params)
+        data = self._client._request("GET", "/v1/snapshots", params=params, reject_empty_json=True)
         return _parse_snapshot_list(data)
 
     def rollback(self, name: str) -> None:
-        self._client._request("POST", _snapshot_path(name, "/rollback"), json={})
+        data = self._client._request("POST", _snapshot_path(name, "/rollback"), json={})
+        _check_rollback_response(data, name)
 
     def delete(
         self,
@@ -197,11 +211,14 @@ class AsyncSnapshotsResource:
     ) -> list[Snapshot]:
         """List snapshots, optionally excluding safety snapshots or skipping count backfill."""
         params = _snapshot_list_params(limit, offset, include_safety, resolve_memory_counts)
-        data = await self._client._arequest("GET", "/v1/snapshots", params=params)
+        data = await self._client._arequest(
+            "GET", "/v1/snapshots", params=params, reject_empty_json=True
+        )
         return _parse_snapshot_list(data)
 
     async def rollback(self, name: str) -> None:
-        await self._client._arequest("POST", _snapshot_path(name, "/rollback"), json={})
+        data = await self._client._arequest("POST", _snapshot_path(name, "/rollback"), json={})
+        _check_rollback_response(data, name)
 
     async def delete(
         self,
