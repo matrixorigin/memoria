@@ -30,3 +30,32 @@ describe("profile response validation", () => {
     },
   );
 });
+
+describe("profile failure receipts", () => {
+  it.each([
+    { profile: "stale profile", success: false },
+    { profile: null, error: "profile lookup failed" },
+    { profile: "", success: true, error: { code: "lookup_failed" } },
+  ])("rejects explicit failure %j", async (body) => {
+    const mock = mockFetch();
+    mock.respondWith(200, body);
+    const client = new MemoriaClient(buildApiConfig());
+    try {
+      await expect(client.profile("u")).rejects.toThrow("Invalid Memoria API profile response");
+      expect(mock.calls).toHaveLength(1);
+    } finally { client.close(); }
+  });
+
+  it.each([
+    [{ profile: "valid", success: true, error: null }, "valid"],
+    [{ profile: "", error: "" }, null],
+  ] as const)("preserves compatible success %j", async (body, profile) => {
+    const mock = mockFetch();
+    mock.respondWith(200, body);
+    const client = new MemoriaClient(buildApiConfig());
+    try {
+      expect(await client.profile("u")).toEqual({ user_id: "u", profile });
+      expect(mock.calls).toHaveLength(1);
+    } finally { client.close(); }
+  });
+});

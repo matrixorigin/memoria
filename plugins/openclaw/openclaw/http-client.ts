@@ -218,6 +218,9 @@ export class MemoriaHttpTransport {
   private async profile() {
     const data = await this.get("/v1/profiles/me");
     const rec = this.asRecord(data);
+    if (rec?.success === false || rec?.error) {
+      throw new Error("Invalid Memoria API profile response: server reported failure");
+    }
     if (!rec || (rec.profile !== null && typeof rec.profile !== "string")) {
       throw new Error("Invalid Memoria API profile response");
     }
