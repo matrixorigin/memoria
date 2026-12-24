@@ -70,3 +70,26 @@ def test_diagnostics_rejects_unknown_cursor(tmp_path, capsys):
         main(["--home", str(tmp_path), "--after", "missing"])
     assert exc.value.code == 2
     assert "Cursor event not found" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("action", ["--retry", "--discard"])
+@pytest.mark.parametrize("initialized", [False, True])
+def test_diagnostics_rejects_empty_action_event_id(action, initialized, tmp_path, capsys):
+    box = Outbox(tmp_path / "plugin-data" / "memoria") if initialized else None
+    if box is not None:
+        box.enqueue("binding", {"content": "fixture"}, "history")
+
+    with pytest.raises(SystemExit) as exc:
+        main(["--home", str(tmp_path), action, ""])
+    assert exc.value.code == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert f"{action} requires a non-empty event ID" in result.err
+
+    main(["--home", str(tmp_path)])
+    listed = json.loads(capsys.readouterr().out)
+    if box is not None:
+        assert box.counts("binding") == {"pending": 1}
+        assert len(listed["needs_attention"]) == 1
+    else:
+        assert listed["status"] == "not_initialized"
