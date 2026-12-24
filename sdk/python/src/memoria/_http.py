@@ -15,7 +15,10 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 import time
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import anyio
@@ -27,6 +30,7 @@ from .exceptions import (
     MemoriaConnectionError,
     MemoriaForbiddenError,
     MemoriaNotFoundError,
+    MemoriaResponseError,
     MemoriaServerError,
     MemoriaUnprocessableError,
     MemoriaValidationError,
@@ -144,6 +148,10 @@ def _has_json_media_type(resp: httpx.Response) -> bool:
 
 
 def _is_empty_success(resp: httpx.Response, reject_empty_json: bool) -> bool:
+    # The public delete methods return None for a completed deletion. A queued
+    # request cannot establish that outcome and must not be replayed.
+    if resp.status_code == 202 and resp.request.method == "DELETE":
+        raise MemoriaResponseError("HTTP 202: deletion accepted but completion is unconfirmed")
     if resp.status_code == 204:
         return True
     if resp.content:
@@ -181,7 +189,10 @@ def _map_error(resp: httpx.Response) -> MemoriaAPIError:
 
 
 async def _async_backoff(attempt: int) -> None:
-    delay = _backoff(attempt)
+    await _async_sleep(_backoff(attempt))
+
+
+async def _async_sleep(delay: float) -> None:
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -194,6 +205,48 @@ async def _async_backoff(attempt: int) -> None:
 def _backoff(attempt: int) -> float:
     """Exponential backoff: 0.5s, 1s, 2s, …"""
     return 0.5 * float(2**attempt)
+
+
+# The mail date parser also accepts arbitrary time zones and trailing text.
+# Restrict it to a single HTTP date (IMF-fixdate, RFC 850 or asctime).
+_DAY = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)"
+_LONG_DAY = r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
+_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+_CLOCK = r"[0-9]{2}:[0-9]{2}:[0-9]{2}"
+_HTTP_DATE = re.compile(
+    rf"{_DAY}, [0-9]{{2}} {_MONTH} [0-9]{{4}} {_CLOCK} GMT"
+    rf"|{_LONG_DAY}, [0-9]{{2}}-{_MONTH}-[0-9]{{2}} {_CLOCK} GMT"
+    rf"|{_DAY} {_MONTH} [ 0-9][0-9] {_CLOCK} [0-9]{{4}}"
+)
+
+
+def _retry_delay(resp: httpx.Response, attempt: int, timeout: float) -> float:
+    """Apply Retry-After only once the caller has allowed another attempt."""
+    delay = _backoff(attempt)
+    if resp.status_code != 503:
+        return delay
+    values = resp.headers.get_list("Retry-After")
+    if len(values) != 1:
+        return delay
+    value = values[0].strip()
+    if value.isascii() and value.isdigit():
+        # Huge decimal values become infinity and exceed the finite timeout.
+        requested = float(value)
+    else:
+        if not _HTTP_DATE.fullmatch(value):
+            return delay
+        try:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:  # The obsolete asctime HTTP-date is UTC.
+                when = when.replace(tzinfo=timezone.utc)
+            requested = when.timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return delay
+
+    # Do not retry early or let a server impose an unbounded extra wait.
+    if requested > max(timeout, delay):
+        raise _map_error(resp)
+    return max(delay, requested)
 
 
 class _HttpTransport:
@@ -250,6 +303,24 @@ class _HttpTransport:
     def _url(self, path: str) -> str:
         return self._base_url + path
 
+    def _build_request(
+        self,
+        client: httpx.Client | httpx.AsyncClient,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None,
+        payload: Any,
+    ) -> httpx.Request:
+        # Encode once before backoff can let caller-owned lists or metadata change.
+        # The SDK only sends buffered JSON or empty bodies, both replayable.
+        return client.build_request(
+            method,
+            self._url(path),
+            params={k: v for k, v in (params or {}).items() if v is not None},
+            json=payload,
+            timeout=self._timeout,
+        )
+
     # ------------------------------------------------------------------
     # Sync transport
     # ------------------------------------------------------------------
@@ -274,17 +345,12 @@ class _HttpTransport:
           - ConnectError/ConnectTimeout/PoolTimeout: retried within the configured
             budget even for writes; the request has not been sent
         """
-        url = self._url(path)
+        client: httpx.Client = self._http  # type: ignore[attr-defined]
+        request = self._build_request(client, method, path, params, json)
         last_exc: Exception | None = None
         for attempt in range(self._max_retries + 1):
             try:
-                resp = self._http.request(  # type: ignore[attr-defined]
-                    method,
-                    url,
-                    params={k: v for k, v in (params or {}).items() if v is not None},
-                    json=json,
-                    timeout=self._timeout,
-                )
+                resp = client.send(request)
             # DecodingError is outside TransportError: corrupt compressed response
             # bytes fail while HTTPX reads the body. The request may have committed,
             # so preserve the same idempotency/unsafe-write retry boundary.
@@ -324,7 +390,7 @@ class _HttpTransport:
                 _should_retry(method, resp.status_code, self._retry_unsafe_writes, idempotent)
                 and attempt < self._max_retries
             ):
-                time.sleep(_backoff(attempt))
+                time.sleep(_retry_delay(resp, attempt, self._timeout))
                 continue
 
             raise _map_error(resp)
@@ -352,17 +418,12 @@ class _HttpTransport:
 
         Same retry policy as _request — see its docstring for details.
         """
-        url = self._url(path)
+        client: httpx.AsyncClient = self._ahttp  # type: ignore[attr-defined]
+        request = self._build_request(client, method, path, params, json)
         last_exc: Exception | None = None
         for attempt in range(self._max_retries + 1):
             try:
-                resp = await self._ahttp.request(  # type: ignore[attr-defined]
-                    method,
-                    url,
-                    params={k: v for k, v in (params or {}).items() if v is not None},
-                    json=json,
-                    timeout=self._timeout,
-                )
+                resp = await client.send(request)
             # See the sync path for compressed response decoding and replay safety.
             except (httpx.TransportError, httpx.DecodingError) as exc:
                 last_exc = exc
@@ -400,7 +461,7 @@ class _HttpTransport:
                 _should_retry(method, resp.status_code, self._retry_unsafe_writes, idempotent)
                 and attempt < self._max_retries
             ):
-                await _async_backoff(attempt)
+                await _async_sleep(_retry_delay(resp, attempt, self._timeout))
                 continue
 
             raise _map_error(resp)

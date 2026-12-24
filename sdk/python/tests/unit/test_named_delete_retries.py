@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from memoria import AsyncMemoriaClient, MemoriaClient, _http
-from memoria.exceptions import MemoriaConnectionError, MemoriaServerError
+from memoria.exceptions import MemoriaConnectionError, MemoriaResponseError, MemoriaServerError
 from tests.conftest import API_KEY, BASE_URL
 
 
@@ -171,4 +171,21 @@ def test_plain_text_delete_confirmation_with_json_in_parameter(invoke):
 
     assert call(handler, "memories", unsafe=True) is None
     assert len(requests) == 1
+    assert delays == []
+
+
+@pytest.mark.parametrize("resource", ["branches", "snapshots", "memories"])
+@pytest.mark.parametrize("body", [None, {"status": "pending"}])
+def test_delete_does_not_report_pending_request_as_complete(invoke, resource, body):
+    call, delays = invoke
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(202, json=body)
+
+    with pytest.raises(MemoriaResponseError, match="202"):
+        call(handler, resource)
+    assert len(requests) == 1
+    assert requests[0].method == "DELETE"
     assert delays == []
