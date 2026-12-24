@@ -171,13 +171,13 @@ def _context(rows: list, budget: int) -> tuple[str, int]:
     return (excerpt, 1) if excerpt else ("", 0)
 
 
-def _search_json(rows: list) -> str:
+def _search_json(rows: list, *, fewer_hits: bool = False) -> str:
     """Bound search hits independently so one large record cannot hide later IDs."""
 
     def encode(value, **extra):
         return json.dumps({"success": True, "result": value, **extra}, ensure_ascii=False)
 
-    encoded = encode(rows)
+    encoded = encode(rows, truncated=True) if fewer_hits else encode(rows)
     if len(encoded) <= 30000:
         return encoded
     # Reserve an equal serialized share for every hit, including JSON separators.
@@ -340,8 +340,11 @@ class MemoriaMemoryProvider(MemoryProvider):
             self._ready = True
             cleanup.pop_all()
 
-    def _invalidate_cache(self):
+    def _invalidate_cache(self, *, new_session_id=None):
         with self._lock:
+            if new_session_id is not None:
+                self._session = new_session_id
+                self._last_recall = None
             self._generation += 1
             self._cache.clear()
 
@@ -369,18 +372,31 @@ class MemoriaMemoryProvider(MemoryProvider):
         }
 
     def _search(self, query, top_k, session_id="", *, timeout=None):
-        rows = self._read.request(
-            "POST",
-            "/v1/memories/retrieve",
-            timeout=timeout,
-            json={"query": query, "top_k": top_k, **self._scope(session_id)},
-        )
+        scope = self._scope(session_id)
+
+        def retrieve(limit):
+            return self._read.request(
+                "POST",
+                "/v1/memories/retrieve",
+                timeout=timeout,
+                json={"query": query, "top_k": limit, **scope},
+            )
+
+        fewer_hits = False
+        try:
+            rows = retrieve(top_k)
+        except APIError as exc:
+            # The HTTP cap applies before tool or context formatting can trim the hits.
+            if exc.code != "response_too_large" or top_k == 1:
+                raise
+            rows = retrieve(1)
+            fewer_hits = True
         if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
             raise APIError("invalid_response")
         # Check returned subjects too: fail closed on an outdated/misconfigured backend.
         if any(r.get("subject_id") != self._subject for r in rows):
             raise APIError("subject_scope_mismatch")
-        return rows
+        return rows, fewer_hits
 
     def _cache_key(self, query, session_id):
         return (self._subject, self._cfg.branch, session_id or self._session, query)
@@ -389,22 +405,25 @@ class MemoriaMemoryProvider(MemoryProvider):
         self._last_recall = None
         if (
             not self._ready
-            or self._stop.is_set()
             or not self._local
             or not self._cfg.auto_recall
             or is_trivial_prompt(query)
         ):
             return ""
-        cache_key = self._cache_key(query, session_id)
         try:
             with self._lock:
+                if self._stop.is_set():
+                    return ""
                 generation = self._generation
+                # Pin the request and its cache entry to the same session and generation.
+                cache_key = self._cache_key(query, session_id)
+                session_id = cache_key[2]
                 cached = self._cache.get(cache_key)
             if cached and time.monotonic() - cached[0] < 30:
                 rows = cached[1]
             else:
                 # MemoryManager executes this on its bounded external-provider thread.
-                rows = self._search(
+                rows, _ = self._search(
                     query, self._cfg.top_k, session_id, timeout=self._cfg.recall_timeout
                 )
                 with self._lock:
@@ -428,23 +447,22 @@ class MemoriaMemoryProvider(MemoryProvider):
     def queue_prefetch(self, query: str, *, session_id=""):
         if (
             not self._ready
-            or self._stop.is_set()
             or not self._local
             or not self._cfg.auto_recall
             or is_trivial_prompt(query)
         ):
             return
-        cache_key = self._cache_key(query, session_id)
         with self._lock:
+            cache_key = self._cache_key(query, session_id)
             # Bound concurrent jobs and pin identity/session before starting the worker.
-            if cache_key in self._warming or len(self._warming) >= 2:
+            if self._stop.is_set() or cache_key in self._warming or len(self._warming) >= 2:
                 return
             self._warming.add(cache_key)
             generation = self._generation
 
         def warm():
             try:
-                rows = self._search(
+                rows, _ = self._search(
                     query, self._cfg.top_k, cache_key[2], timeout=self._cfg.recall_timeout
                 )
                 with self._lock:
@@ -467,9 +485,7 @@ class MemoriaMemoryProvider(MemoryProvider):
         return self._last_recall
 
     def on_session_switch(self, new_session_id: str, **kwargs):
-        self._session = new_session_id
-        self._last_recall = None
-        self._invalidate_cache()
+        self._invalidate_cache(new_session_id=new_session_id)
 
     def sync_turn(
         self, user_content, assistant_content, *, session_id="", messages=None, turn_author=None
@@ -619,9 +635,10 @@ class MemoriaMemoryProvider(MemoryProvider):
                 raise ValueError("external_write_paused_by_context_or_memory_write_approval")
             scope = self._scope(kwargs.get("session_id", ""))
             if tool_name == "memoria_search":
-                result = self._search(
+                rows, fewer_hits = self._search(
                     args["query"], args.get("top_k", self._cfg.top_k), scope["session_id"]
                 )
+                return _search_json(rows, fewer_hits=fewer_hits)
             elif tool_name == "memoria_profile":
                 # Listing profile records lets us verify subjects, unlike a plain aggregate string.
                 params = {
@@ -693,8 +710,6 @@ class MemoriaMemoryProvider(MemoryProvider):
                 self._invalidate_cache()
             if tool_name == "memoria_profile":
                 return _profile_json(result, request_cursor=args.get("cursor"))
-            if tool_name == "memoria_search":
-                return _search_json(result)
             if tool_name in {"memoria_store", "memoria_update"}:
                 # Always return a bounded receipt, below the tested host's
                 # 1,500-char preview as well as its 8,000-char per-result floor.
@@ -729,6 +744,9 @@ class MemoriaMemoryProvider(MemoryProvider):
         if not self._ready:
             return
         self._stop.set()
+        # In-flight reads can outlive shutdown. Retire their cache generation before draining.
+        self._invalidate_cache()
+        self._last_recall = None
         self._wake.set()
         if self._worker:
             self._worker.join(timeout=2)
