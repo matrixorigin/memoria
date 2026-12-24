@@ -1933,50 +1933,12 @@ fn configure_codex(project_dir: &Path, entry: &serde_json::Value, force: bool) -
 }
 
 fn configure_gemini(project_dir: &Path, entry: &serde_json::Value, force: bool) -> Vec<String> {
-    let mut results = vec![];
-
-    // MCP: write to .gemini/settings.json (project-level)
-    let settings_path = project_dir.join(".gemini/settings.json");
-    let relative = settings_path
-        .strip_prefix(project_dir)
-        .unwrap_or(&settings_path);
-
-    if settings_path.exists() {
-        if let Ok(content) = std::fs::read_to_string(&settings_path) {
-            if let Ok(mut existing) = serde_json::from_str::<serde_json::Value>(&content) {
-                existing["mcpServers"][MCP_KEY] = entry.clone();
-                std::fs::write(
-                    &settings_path,
-                    serde_json::to_string_pretty(&existing).unwrap(),
-                )
-                .ok();
-                results.push(format!(
-                    "  ✓ {} (updated memoria entry)",
-                    relative.display()
-                ));
-            } else {
-                // File exists but invalid JSON — overwrite
-                let wrapper = serde_json::json!({ "mcpServers": { MCP_KEY: entry } });
-                std::fs::write(
-                    &settings_path,
-                    serde_json::to_string_pretty(&wrapper).unwrap(),
-                )
-                .ok();
-                results.push(format!("  ✓ {} (created)", relative.display()));
-            }
-        }
-    } else {
-        if let Some(parent) = settings_path.parent() {
-            std::fs::create_dir_all(parent).ok();
-        }
-        let wrapper = serde_json::json!({ "mcpServers": { MCP_KEY: entry } });
-        std::fs::write(
-            &settings_path,
-            serde_json::to_string_pretty(&wrapper).unwrap(),
-        )
-        .ok();
-        results.push(format!("  ✓ {} (created)", relative.display()));
-    }
+    let mut results = vec![write_mcp_json(
+        &project_dir.join(".gemini/settings.json"),
+        entry,
+        project_dir,
+        force,
+    )];
 
     // Rules: write GEMINI.md files to project root
     results.push(write_rule(
@@ -4057,6 +4019,54 @@ mod tests {
             entry_embedded["autoApprove"].is_array(),
             "autoApprove must be present in embedded mode too"
         );
+    }
+
+    fn gemini_settings(original: &str, force: bool) -> (String, String) {
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().join(".gemini/settings.json");
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, original).unwrap();
+
+        let messages = super::configure_gemini(
+            project.path(),
+            &serde_json::json!({"command": "memoria"}),
+            force,
+        );
+        (messages[0].clone(), std::fs::read_to_string(path).unwrap())
+    }
+
+    #[test]
+    fn gemini_keeps_invalid_settings_without_force() {
+        let original = r#"{"theme":"dark","mcpServers":{"other":{"command":"keep"}},}"#;
+        let (message, after) = gemini_settings(original, false);
+        assert_eq!(after, original);
+        assert!(message.contains("left unchanged"), "{message}");
+    }
+
+    #[test]
+    fn gemini_rejects_invalid_server_shape_without_panicking() {
+        let original = r#"{"mcpServers":[]}"#;
+        let (message, after) = gemini_settings(original, false);
+        assert_eq!(after, original);
+        assert!(message.contains("must be a JSON object"), "{message}");
+    }
+
+    #[test]
+    fn gemini_replaces_invalid_settings_with_force() {
+        let (message, after) = gemini_settings("{", true);
+        let parsed: serde_json::Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(parsed["mcpServers"][super::MCP_KEY]["command"], "memoria");
+        assert!(message.contains("replaced"), "{message}");
+    }
+
+    #[test]
+    fn gemini_preserves_other_settings_even_with_force() {
+        let original = r#"{"theme":"dark","mcpServers":{"other":{"command":"keep"}}}"#;
+        let (_, after) = gemini_settings(original, true);
+        let parsed: serde_json::Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(parsed["mcpServers"][super::MCP_KEY]["command"], "memoria");
+        assert_eq!(parsed["mcpServers"]["other"]["command"], "keep");
+        assert_eq!(parsed["theme"], "dark");
     }
 
     // ── write_mcp_json: never discard a config we failed to parse ────────────
