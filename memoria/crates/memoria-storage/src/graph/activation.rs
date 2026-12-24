@@ -176,13 +176,11 @@ impl<'a> SpreadingActivation<'a> {
                 }
                 let fan = *self.out_degree.get(nid).unwrap_or(&1) as f32;
                 for (peer, etype, w) in edges {
-                    if !raw.contains_key(peer) {
-                        let spread_val = SPREADING_FACTOR
-                            * edge_weight(etype, *w, task_type, self.entity_link_mult)
-                            * neighbor_act
-                            / fan;
-                        raw.insert(peer.clone(), spread_val);
-                    }
+                    let spread_val = SPREADING_FACTOR
+                        * edge_weight(etype, *w, task_type, self.entity_link_mult)
+                        * neighbor_act
+                        / fan;
+                    accumulate_new_node_spread(&mut raw, &self.activation, peer, spread_val);
                 }
             }
         }
@@ -199,6 +197,18 @@ impl<'a> SpreadingActivation<'a> {
             }
         }
         Ok(())
+    }
+}
+
+// Active destinations already received all incoming contributions above.
+fn accumulate_new_node_spread(
+    raw: &mut HashMap<String, f32>,
+    active: &HashMap<String, f32>,
+    peer: &str,
+    spread: f32,
+) {
+    if !active.contains_key(peer) {
+        *raw.entry(peer.to_owned()).or_default() += spread;
     }
 }
 
@@ -232,4 +242,30 @@ fn lateral_inhibition(raw: &HashMap<String, f32>) -> HashMap<String, f32> {
         result.insert(nid.clone(), (val - inhibition).max(0.0));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_node_combines_outgoing_contributions() {
+        let active = HashMap::from([("a".into(), 1.0), ("b".into(), 1.0)]);
+        let mut raw = HashMap::from([("a".into(), 0.5), ("b".into(), 0.5)]);
+        accumulate_new_node_spread(&mut raw, &active, "c", 0.8);
+        accumulate_new_node_spread(&mut raw, &active, "c", 0.4);
+        assert!((raw["c"] - 1.2).abs() < 1e-6);
+        let mut reversed = HashMap::new();
+        accumulate_new_node_spread(&mut reversed, &active, "c", 0.4);
+        accumulate_new_node_spread(&mut reversed, &active, "c", 0.8);
+        assert_eq!(raw["c"], reversed["c"]);
+    }
+
+    #[test]
+    fn already_active_node_is_not_counted_twice() {
+        let active = HashMap::from([("a".into(), 1.0), ("c".into(), 1.0)]);
+        let mut raw = HashMap::from([("c".into(), 1.3)]);
+        accumulate_new_node_spread(&mut raw, &active, "c", 0.8);
+        assert_eq!(raw["c"], 1.3);
+    }
 }
