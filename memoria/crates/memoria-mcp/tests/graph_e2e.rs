@@ -1467,3 +1467,84 @@ async fn test_governance_cleans_orphan_graph_data() {
         "✅ governance fallback cleans orphaned graph data (el={cleaned_el}, mel={cleaned_mel}, gn={cleaned_gn})"
     );
 }
+
+#[tokio::test]
+async fn test_graph_retrieval_uses_entity_links_without_text_anchors() {
+    let (store, uid, ctx) = setup_graph().await;
+    let pool = ctx.user_db_pool(&uid).await;
+    let mid = format!("mem_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO mem_memories (memory_id, user_id, memory_type, content, source_event_ids, \
+         is_active, trust_tier, initial_confidence, observed_at, created_at) \
+         VALUES (?, ?, 'semantic', 'component documentation', '[]', 1, 'T3', 0.75, NOW(), NOW())",
+    )
+    .bind(&mid)
+    .bind(&uid)
+    .execute(&pool)
+    .await
+    .expect("insert linked memory");
+
+    // Keep at least three graph nodes, but give none an embedding or the query text.
+    let linked = make_node(
+        &uid,
+        NodeType::Semantic,
+        "component documentation",
+        Some(&mid),
+    );
+    store
+        .create_node(&linked)
+        .await
+        .expect("create linked node");
+    for content in ["deployment notes", "build workflow"] {
+        let node = make_node(&uid, NodeType::Semantic, content, None);
+        store.create_node(&node).await.expect("create filler node");
+    }
+
+    let (entity_id, _) = store
+        .upsert_entity(&uid, "rust", "Rust", "tech")
+        .await
+        .expect("upsert entity");
+    store
+        .upsert_memory_entity_link(&mid, &entity_id, &uid, "manual")
+        .await
+        .expect("link entity");
+
+    let mut query_embedding = vec![0.0; test_dim()];
+    query_embedding[0] = 1.0;
+    assert!(
+        store
+            .search_nodes_vector(&uid, &query_embedding, 10)
+            .await
+            .expect("vector search")
+            .is_empty(),
+        "fixture should have no vector anchors"
+    );
+    assert!(
+        store
+            .search_nodes_fulltext(&uid, "rust", 10)
+            .await
+            .expect("text search")
+            .is_empty(),
+        "fixture should have no fulltext anchors"
+    );
+
+    let retriever = memoria_storage::graph::ActivationRetriever::new(&store);
+    let result = retriever
+        .retrieve(&uid, "rust", &query_embedding, 5, None)
+        .await
+        .expect("entity retrieval");
+    assert!(
+        result
+            .iter()
+            .any(|(node, _)| node.memory_id.as_deref() == Some(mid.as_str())),
+        "linked memory should be recalled even without vector/fulltext anchors"
+    );
+    assert!(
+        retriever
+            .retrieve(&uid, "python", &query_embedding, 5, None)
+            .await
+            .expect("empty retrieval")
+            .is_empty(),
+        "no entity or text anchors should still fall back"
+    );
+}
