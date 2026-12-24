@@ -78,3 +78,13 @@ def test_page_cursor_advances_or_ends(sync_client, httpx_mock, operation, next_c
     httpx_mock.add_response(json={"items": [MEMORY_STUB], "next_cursor": next_cursor})
     page = getattr(sync_client.memories, operation)(subject_id="subject", cursor="b" * 32)
     assert page.next_cursor == next_cursor
+
+
+@pytest.mark.parametrize("operation", ["list", "query"])
+@pytest.mark.parametrize("next_cursor", [None, "a" * 32])
+async def test_async_page_cursor_advances_or_ends(async_client, httpx_mock, operation, next_cursor):
+    httpx_mock.add_response(json={"items": [MEMORY_STUB], "next_cursor": next_cursor})
+    page = await getattr(async_client.memories, operation)(subject_id="subject", cursor="b" * 32)
+    assert page.next_cursor == next_cursor
+    assert [memory.memory_id for memory in page.items] == [MEMORY_STUB["memory_id"]]
+    assert len(httpx_mock.get_requests()) == 1
