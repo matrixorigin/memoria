@@ -69,6 +69,13 @@ def _memory_path(memory_id: str, suffix: str = "") -> str:
     return f"/v1/memories/{encoded}{suffix}"
 
 
+def _parse_memory_page(data: Any, cursor: str | None) -> MemoryPage:
+    page = MemoryPage.from_dict(data)
+    if cursor is not None and page.next_cursor == cursor:
+        raise MemoriaResponseError("Invalid memory page: next_cursor repeats the request cursor")
+    return page
+
+
 def _list_params(limit: int, cursor: str | None, **filters: str | None) -> dict[str, Any]:
     if type(limit) is not int:
         raise MemoriaValidationError("list: limit must be an integer")
@@ -622,7 +629,7 @@ class MemoriesResource:
             branch=branch,
         )
         data = self._client._request("GET", "/v1/memories", params=params)
-        return MemoryPage.from_dict(data)
+        return _parse_memory_page(data, cursor)
 
     def query(
         self,
@@ -662,7 +669,7 @@ class MemoriesResource:
         data = self._client._request(
             "POST", "/v1/memories/query", json=body, idempotent=True
         )
-        return MemoryPage.from_dict(data)
+        return _parse_memory_page(data, cursor)
 
     def correct(
         self,
@@ -949,7 +956,7 @@ class AsyncMemoriesResource:
             branch=branch,
         )
         data = await self._client._arequest("GET", "/v1/memories", params=params)
-        return MemoryPage.from_dict(data)
+        return _parse_memory_page(data, cursor)
 
     async def query(
         self,
@@ -989,7 +996,7 @@ class AsyncMemoriesResource:
         data = await self._client._arequest(
             "POST", "/v1/memories/query", json=body, idempotent=True
         )
-        return MemoryPage.from_dict(data)
+        return _parse_memory_page(data, cursor)
 
     async def correct(
         self,
