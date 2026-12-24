@@ -23,13 +23,13 @@ Services: API on `:8100`, MatrixOne on `:6001`. Verify: `curl http://localhost:8
 
 ### Database
 
+Docker Compose uses these inputs to set the API container's `DATABASE_URL`:
+
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MEMORIA_DB_HOST` | `matrixone` | MatrixOne host |
-| `MEMORIA_DB_PORT` | `6001` | MatrixOne port |
-| `MEMORIA_DB_USER` | `root` | Database user |
-| `MEMORIA_DB_PASSWORD` | `111` | Database password |
-| `MEMORIA_DB_NAME` | `memoria` | Database name |
+| `DATABASE_URL` | Bundled MatrixOne at `matrixone:6001` | Full MySQL connection URL. Overrides the two defaults below. |
+| `MEMORIA_DB_PASSWORD` | `111` | Password for the default Compose URL |
+| `MEMORIA_DB_NAME` | `memoria` | Database name for the default Compose URL |
 
 ### Embedding
 
@@ -74,10 +74,16 @@ Services: API on `:8100`, MatrixOne on `:6001`. Verify: `curl http://localhost:8
 
 ## External MatrixOne
 
-Use an existing MatrixOne instead of the bundled one:
+For a new deployment with an existing MatrixOne, prepare `.env` as above but
+use the following command instead of `docker compose up -d`. Set
+`DATABASE_URL` in your shell to the full MySQL URL for a database reachable
+from the API container (`mysql://<user>:<password>@<host>:<port>/<database>`).
+Run from the repository root with the remote override so Compose uses stubs
+instead of starting a bundled database:
 
 ```bash
-MEMORIA_DB_HOST=your-host MEMORIA_DB_PORT=6001 docker compose up -d api
+DATABASE_URL="${DATABASE_URL:?Set the external MatrixOne URL first}" \
+  docker compose -f docker-compose.yml -f docker-compose.remote.yml up -d api
 ```
 
 Tables are auto-created on first startup.
@@ -93,6 +99,9 @@ How it works:
 - **Single-instance**: `NoopDistributedLock` — zero overhead, identical behavior.
 
 ### K8s Manifest
+
+Pods use the API's environment variables directly, without Compose translation.
+Set `database-url` in `memoria-secrets` to the full MySQL URL shared by all replicas.
 
 ```yaml
 apiVersion: apps/v1
@@ -119,28 +128,29 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
-            - name: MEMORIA_MASTER_KEY
+            - name: MASTER_KEY
               valueFrom:
                 secretKeyRef:
                   name: memoria-secrets
                   key: master-key
-            - name: MEMORIA_DB_HOST
-              value: "matrixone.default.svc.cluster.local"
-            - name: MEMORIA_DB_PORT
-              value: "6001"
-            - name: MEMORIA_EMBEDDING_PROVIDER
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: memoria-secrets
+                  key: database-url
+            - name: EMBEDDING_PROVIDER
               value: "openai"
-            - name: MEMORIA_EMBEDDING_API_KEY
+            - name: EMBEDDING_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: memoria-secrets
                   key: embedding-api-key
             # Optional: multi-backend round-robin (supersedes API_KEY + MODEL single-backend)
-            # - name: MEMORIA_EMBEDDING_ENDPOINTS
+            # - name: EMBEDDING_ENDPOINTS
             #   value: '[{"url":"https://api1.example.com/v1","api_key":"sk-1"},{"url":"https://api2.example.com/v1","api_key":"sk-2"}]'
-            - name: MEMORIA_EMBEDDING_MODEL
+            - name: EMBEDDING_MODEL
               value: "BAAI/bge-m3"
-            - name: MEMORIA_EMBEDDING_DIM
+            - name: EMBEDDING_DIM
               value: "1024"
             - name: MEMORIA_GOVERNANCE_ENABLED
               value: "true"
@@ -179,7 +189,7 @@ Key points:
 
 ## Data Persistence
 
-MatrixOne data bind-mounted to `./data/matrixone`. Survives restarts. Change: `MATRIXONE_DATA_DIR=/your/path`
+Bundled MatrixOne data is bind-mounted to `./data/matrixone`. Survives restarts. Change: `MATRIXONE_DATA_DIR=/your/path`
 
 ## Security Notes
 
