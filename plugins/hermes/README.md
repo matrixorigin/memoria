@@ -288,7 +288,10 @@ the plugin cannot change the host wrapper and does not promise injection immunit
 
 When the completed turn includes successful `memoria_store`, `memoria_update` or
 `memoria_forget` results for the current subject, capture forwards their memory
-IDs as `exclude_memory_ids` to `POST /v1/observe/deduplicated`. The forget
+IDs as `exclude_memory_ids` to `POST /v1/observe/deduplicated`. An update receipt
+includes the corrected record's `memory_id` and the superseded record's
+`previous_memory_id`. Both are excluded for this turn, even if the original
+record was saved in an earlier conversation. The forget
 receipt keeps `deleted` and includes `subject_id` so a deletion request mentioning
 the old fact can exclude it while other new facts remain eligible for capture.
 Tool output text is not uploaded. The server

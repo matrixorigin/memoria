@@ -61,6 +61,11 @@ def _observe_path(payload: dict) -> str:
     return "/v1/observe"
 
 
+def _reports_failure(receipt: dict) -> bool:
+    # Ordinary memory receipts omit success. An explicit failure overrides any returned IDs.
+    return receipt.get("success") is False or bool(receipt.get("error"))
+
+
 def _write_response(content):
     """Decode JSON or a complete compact receipt in the tested host's preview.
 
@@ -80,6 +85,10 @@ def _write_response(content):
 
 def _turn_saved_ids(messages, subject):
     """Collect this turn's confirmed writes and deletions for capture exclusions."""
+
+    def valid_id(value):
+        return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value)
+
     turn = []
     for message in messages or []:
         if not isinstance(message, dict):
@@ -87,7 +96,7 @@ def _turn_saved_ids(messages, subject):
         if message.get("role") == "user":
             turn = []
         turn.append(message)
-    receipt_fields, saved = {}, []
+    receipt_tools, saved = {}, []
     for message in turn:
         if message.get("role") == "assistant":
             calls = message.get("tool_calls")
@@ -102,14 +111,12 @@ def _turn_saved_ids(messages, subject):
                 }:
                     call_id = call.get("id")
                     if isinstance(call_id, str):
-                        receipt_fields[call_id] = (
-                            "deleted" if function["name"] == "memoria_forget" else "memory_id"
-                        )
+                        receipt_tools[call_id] = function["name"]
         call_id = message.get("tool_call_id")
         if (
             message.get("role") != "tool"
             or not isinstance(call_id, str)
-            or call_id not in receipt_fields
+            or call_id not in receipt_tools
         ):
             continue
         try:
@@ -121,12 +128,15 @@ def _turn_saved_ids(messages, subject):
         result = response.get("result")
         if not isinstance(result, dict) or result.get("subject_id") != subject:
             continue
-        memory_id = result.get(receipt_fields[call_id])
-        if (
-            isinstance(memory_id, str)
-            and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", memory_id)
-            and memory_id not in saved
-        ):
+        tool = receipt_tools[call_id]
+        memory_id = result.get("deleted" if tool == "memoria_forget" else "memory_id")
+        if not valid_id(memory_id):
+            continue
+        if tool == "memoria_update":
+            previous = result.get("previous_memory_id")
+            if valid_id(previous) and previous not in saved:
+                saved.append(previous)
+        if memory_id not in saved:
             saved.append(memory_id)
     return saved
 
@@ -567,9 +577,14 @@ class MemoriaMemoryProvider(MemoryProvider):
                     path = _observe_path(payload)
                     result = self._writer.request("POST", path, json=payload)
                     # Marking the event done clears its only recoverable payload.
-                    memories = result.get("memories") if isinstance(result, dict) else None
+                    memories = (
+                        result.get("memories")
+                        if isinstance(result, dict) and not _reports_failure(result)
+                        else None
+                    )
                     if not isinstance(memories, list) or any(
                         not isinstance(item, dict)
+                        or _reports_failure(item)
                         or not isinstance(item.get("memory_id"), str)
                         or not item["memory_id"].strip()
                         for item in memories
@@ -699,11 +714,23 @@ class MemoriaMemoryProvider(MemoryProvider):
                     result = self._read.request(
                         "POST", path + "/feedback", json={"signal": args["signal"]}
                     )
+                    # Older receipts contain only the ID. Check echoed fields when present.
+                    if (
+                        not isinstance(result, dict)
+                        or result.get("success") is False
+                        or result.get("error")
+                        or not isinstance(result.get("feedback_id"), str)
+                        or not result["feedback_id"].strip()
+                        or result.get("memory_id", memory_id) != memory_id
+                        or result.get("signal", args["signal"]) != args["signal"]
+                    ):
+                        raise APIError("invalid_mutation_response", uncertain=True)
             if tool_name in {"memoria_store", "memoria_update"} and (
                 not isinstance(result, dict)
                 or not isinstance(result.get("memory_id"), str)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", result["memory_id"])
                 or result.get("subject_id") != self._subject
+                or _reports_failure(result)
             ):
                 raise APIError("invalid_mutation_response", uncertain=True)
             if write:
@@ -715,6 +742,9 @@ class MemoriaMemoryProvider(MemoryProvider):
                 # 1,500-char preview as well as its 8,000-char per-result floor.
                 # Do not echo content/metadata that could hide the successful ID.
                 receipt = {"memory_id": result["memory_id"], "subject_id": self._subject}
+                if tool_name == "memoria_update":
+                    # Capture also needs the verified ID superseded by this correction.
+                    receipt["previous_memory_id"] = memory_id
                 if result.get("memory_type") in TYPES:
                     receipt["memory_type"] = result["memory_type"]
                 return json.dumps({"success": True, "result": receipt}, ensure_ascii=False)
