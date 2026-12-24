@@ -96,6 +96,8 @@ def _parse_snapshot_list(data: Any) -> builtins.list[Snapshot]:
     if data is None:  # 204 No Content
         return []
     if isinstance(data, dict):
+        if data.get("error") or data.get("success") is False or data.get("ok") is False:
+            raise MemoriaConnectionError("snapshot list response reported a failure")
         # An explicitly empty snapshots field is authoritative. Do not fall
         # back to stale compatibility items just because [] is falsey.
         if "snapshots" in data:
