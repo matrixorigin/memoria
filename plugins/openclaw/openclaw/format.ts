@@ -17,9 +17,16 @@ export function truncateText(text: string, maxChars = 160): string {
     return text;
   }
   const end = Math.max(0, maxChars - 3);
-  // A supplementary code point starting at the last slot needs two UTF-16 units.
-  const splitsPair = (text.codePointAt(end - 1) ?? 0) > 0xffff;
-  return `${text.slice(0, splitsPair ? end - 1 : end)}...`;
+  // Keep the existing UTF-16 budget, but clip only at a full grapheme boundary.
+  let boundary = 0;
+  for (const { index, segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+    const next = index + segment.length;
+    if (next > end) {
+      break;
+    }
+    boundary = next;
+  }
+  return `${text.slice(0, boundary)}...`;
 }
 
 function renderMemoryBadge(memory: MemoriaMemoryRecord): string {
