@@ -120,6 +120,12 @@ check_path() {
   return 1
 }
 
+print_fish_path_hint() {
+  # Fish single quotes keep spaces literal. Escape backslashes and quotes inside them.
+  fish_dir=$(printf '%s\n' "$1" | sed "s/[\\\\']/\\\\&/g")
+  info "  ${BLUE}fish_add_path '${fish_dir}'${NC}${2:-}"
+}
+
 print_path_hint() {
   dir="$1"
   printf '\n'
@@ -136,12 +142,12 @@ print_path_hint() {
       info "  ${BLUE}echo 'export PATH=\"${dir}:\$PATH\"' >> ~/.bashrc && source ~/.bashrc${NC}"
       ;;
     fish)
-      info "  ${BLUE}fish_add_path ${dir}${NC}"
+      print_fish_path_hint "$dir"
       ;;
     *)
       info "  ${BLUE}echo 'export PATH=\"${dir}:\$PATH\"' >> ~/.bashrc${NC}  (bash)"
       info "  ${BLUE}echo 'export PATH=\"${dir}:\$PATH\"' >> ~/.zshrc${NC}   (zsh)"
-      info "  ${BLUE}fish_add_path ${dir}${NC}                              (fish)"
+      print_fish_path_hint "$dir" "                              (fish)"
       ;;
   esac
   printf '\n'
