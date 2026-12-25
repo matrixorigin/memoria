@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ..exceptions import MemoriaValidationError
+from ..exceptions import MemoriaResponseError, MemoriaValidationError
 from ..models import GovernanceResult
 
 if TYPE_CHECKING:
@@ -36,6 +36,15 @@ def _reflect_body(mode: str, force: bool) -> dict[str, Any]:
     return _strip_none({"force": force if force else None, "mode": mode})
 
 
+def _decode_governance(data: Any) -> GovernanceResult:
+    # Partial results and cooldown fields cannot override an explicit failure.
+    if isinstance(data, dict) and (
+        data.get("success") is False or data.get("ok") is False or data.get("error")
+    ):
+        raise MemoriaResponseError("Invalid governance response: server reported failure")
+    return GovernanceResult.from_dict(data)
+
+
 class GovernanceResource:
     def __init__(self, client: _HttpTransport) -> None:
         self._client = client
@@ -43,19 +52,19 @@ class GovernanceResource:
     def run(self, *, force: bool = False) -> GovernanceResult:
         body = _strip_none({"force": force if force else None})
         data = self._client._request("POST", "/v1/governance", json=body)
-        return GovernanceResult.from_dict(data)
+        return _decode_governance(data)
 
     def consolidate(self, *, force: bool = False) -> GovernanceResult:
         body = _strip_none({"force": force if force else None})
         data = self._client._request("POST", "/v1/consolidate", json=body)
-        return GovernanceResult.from_dict(data)
+        return _decode_governance(data)
 
     def reflect(self, *, force: bool = False, mode: str = "auto") -> GovernanceResult:
         body = _reflect_body(mode, force)
         data = self._client._request(
             "POST", "/v1/reflect", json=body, idempotent=(mode == "candidates")
         )
-        return GovernanceResult.from_dict(data)
+        return _decode_governance(data)
 
 
 class AsyncGovernanceResource:
@@ -65,16 +74,16 @@ class AsyncGovernanceResource:
     async def run(self, *, force: bool = False) -> GovernanceResult:
         body = _strip_none({"force": force if force else None})
         data = await self._client._arequest("POST", "/v1/governance", json=body)
-        return GovernanceResult.from_dict(data)
+        return _decode_governance(data)
 
     async def consolidate(self, *, force: bool = False) -> GovernanceResult:
         body = _strip_none({"force": force if force else None})
         data = await self._client._arequest("POST", "/v1/consolidate", json=body)
-        return GovernanceResult.from_dict(data)
+        return _decode_governance(data)
 
     async def reflect(self, *, force: bool = False, mode: str = "auto") -> GovernanceResult:
         body = _reflect_body(mode, force)
         data = await self._client._arequest(
             "POST", "/v1/reflect", json=body, idempotent=(mode == "candidates")
         )
-        return GovernanceResult.from_dict(data)
+        return _decode_governance(data)
