@@ -63,7 +63,9 @@ def _observe_path(payload: dict) -> str:
 
 def _reports_failure(receipt: dict) -> bool:
     # Ordinary memory receipts omit success. An explicit failure overrides any returned IDs.
-    return receipt.get("success") is False or bool(receipt.get("error"))
+    return (
+        receipt.get("success") is False or receipt.get("ok") is False or bool(receipt.get("error"))
+    )
 
 
 def _write_response(content):
@@ -717,8 +719,7 @@ class MemoriaMemoryProvider(MemoryProvider):
                     # Older receipts contain only the ID. Check echoed fields when present.
                     if (
                         not isinstance(result, dict)
-                        or result.get("success") is False
-                        or result.get("error")
+                        or _reports_failure(result)
                         or not isinstance(result.get("feedback_id"), str)
                         or not result["feedback_id"].strip()
                         or result.get("memory_id", memory_id) != memory_id

@@ -15,6 +15,8 @@ from test_provider import call
     [
         (202, {"memories": []}, "http_202"),
         (200, {"success": False, "memories": []}, "invalid_observe_response"),
+        (200, {"success": True, "ok": False, "memories": []}, "invalid_observe_response"),
+        (200, {"memories": [{"memory_id": "a", "ok": False}]}, "invalid_observe_response"),
         (200, {"error": "failed", "memories": []}, "invalid_observe_response"),
         (
             200,
@@ -85,7 +87,7 @@ def test_accepted_tool_write_never_reports_completion(factory, monkeypatch, tool
 
 
 @pytest.mark.parametrize("tool", ["store", "update"])
-@pytest.mark.parametrize("failure", [{"success": False}, {"error": "write failed"}])
+@pytest.mark.parametrize("failure", [{"success": False}, {"ok": False}, {"error": "write failed"}])
 def test_failure_with_valid_memory_id_does_not_confirm_write(factory, monkeypatch, tool, failure):
     make, server = factory
     p = make()
