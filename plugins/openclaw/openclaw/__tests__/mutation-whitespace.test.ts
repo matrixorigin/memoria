@@ -3,7 +3,68 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { MemoriaClient } from "../client.js";
+import plugin from "../index.js";
 import { buildApiConfig } from "./helpers.js";
+
+describe("explicit memory tool requests", () => {
+  const text = "    return '记忆'\r\n\t";
+  it.each([
+    {
+      name: "memory_store", method: "POST", url: "/v1/memories",
+      args: (content: string) => ({ content }),
+      body: { content: text, memory_type: "semantic" },
+    },
+    {
+      name: "memory_correct", method: "PUT", url: "/v1/memories/old-id/correct",
+      args: (newContent: string) => ({ memoryId: "old-id", newContent }),
+      body: { new_content: text },
+    },
+    {
+      name: "memory_correct", method: "POST", url: "/v1/memories/correct",
+      args: (newContent: string) => ({ query: " old ", newContent }),
+      body: { query: "old", new_content: text },
+    },
+    {
+      name: "memory_observe", method: "POST", url: "/v1/observe",
+      args: (content: string) => ({ messages: [{ role: " user ", content }] }),
+      body: { messages: [{ role: "user", content: text }] },
+    },
+  ])("$name preserves nonblank text in $method $url", async ({ name, method, url, args, body }) => {
+    const requests: unknown[] = [];
+    const server = createServer(async (req, res) => {
+      req.setEncoding("utf8");
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      requests.push({ method: req.method, url: req.url, body: JSON.parse(raw) });
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(req.url === "/v1/observe"
+        ? { memories: [] }
+        : { memory_id: "result-id", content: "server response" }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      type Tool = { name: string; execute(id: string, params: unknown): Promise<unknown> };
+      let factory!: (ctx: object) => Tool[];
+      plugin.register({
+        pluginConfig: buildApiConfig({
+          apiUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+        }),
+        logger: { info() {}, warn() {} },
+        on() {}, registerCli() {}, registerService() {},
+        registerTool(create: typeof factory) { factory = create; },
+      } as any);
+      const tool = factory({}).find((entry) => entry.name === name)!;
+      await expect(tool.execute("blank", args(" \t\r\n"))).rejects.toThrow(/content required/i);
+      await tool.execute("write", args(text));
+      expect(requests).toEqual([{ method, url, body }]);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
+    }
+  });
+});
 
 describe.each(["store", "correctById", "correctByQuery"] as const)(
   "%s preserves response content",
