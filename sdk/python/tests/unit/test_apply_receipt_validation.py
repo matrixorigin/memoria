@@ -54,6 +54,27 @@ def test_apply_receipt_accepts_complete_empty_result() -> None:
     assert all(getattr(result, field_name) == [] for field_name in _FIELDS)
 
 
+@pytest.fixture(params=[{"success": False}, {"ok": False}, {"error": {"reason": "rolled back"}}])
+def failed_apply_receipt(request: pytest.FixtureRequest, httpx_mock: HTTPXMock) -> None:
+    receipt = {name: [] for name in _FIELDS}
+    receipt["applied_adds"] = ["memory-1"]
+    httpx_mock.add_response(method="POST", status_code=200, json={**receipt, **request.param})
+
+
+def test_sync_apply_rejects_explicit_failure_with_ids(
+    sync_client: MemoriaClient, failed_apply_receipt: None
+) -> None:
+    with pytest.raises(MemoriaResponseError, match="branch apply"):
+        sync_client.branches.apply("feature", adds=["memory-1"])
+
+
+async def test_async_apply_rejects_explicit_failure_with_ids(
+    async_client: AsyncMemoriaClient, failed_apply_receipt: None
+) -> None:
+    with pytest.raises(MemoriaResponseError, match="branch apply"):
+        await async_client.branches.apply("feature", adds=["memory-1"])
+
+
 def test_sync_apply_rejects_incomplete_success_receipt(
     sync_client: MemoriaClient, httpx_mock: HTTPXMock
 ) -> None:
