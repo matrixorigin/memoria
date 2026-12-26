@@ -46,3 +46,43 @@ def test_purge_preserves_optional_details(sync_client, httpx_mock, snapshot, war
     httpx_mock.add_response(json={"purged": 1, "snapshot_name": snapshot, "warning": warning})
     result = sync_client.memories.purge(topic="obsolete")
     assert (result.snapshot_name, result.warning) == (snapshot, warning)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"success": False},
+        {"ok": False},
+        {"error": "purge failed"},
+        {"success": False, "ok": True},
+        {"success": True, "ok": False},
+        {"success": True, "ok": True, "error": {"code": "failed"}},
+    ],
+)
+async def test_purge_rejects_failed_receipt_with_count(
+    sync_client, async_client, httpx_mock, asynchronous, failure
+):
+    httpx_mock.add_response(method="POST", json={"purged": 3, **failure})
+    with pytest.raises(MemoriaResponseError, match="purge"):
+        if asynchronous:
+            await async_client.memories.purge(topic="obsolete")
+        else:
+            sync_client.memories.purge(topic="obsolete")
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_purge_accepts_zero_count_with_warning(
+    sync_client, async_client, httpx_mock, asynchronous
+):
+    httpx_mock.add_response(
+        method="POST",
+        json={"purged": 0, "success": True, "ok": True, "error": None, "warning": "no matches"},
+    )
+    if asynchronous:
+        result = await async_client.memories.purge(topic="obsolete")
+    else:
+        result = sync_client.memories.purge(topic="obsolete")
+    assert (result.purged, result.warning) == (0, "no matches")
+    assert len(httpx_mock.get_requests()) == 1
