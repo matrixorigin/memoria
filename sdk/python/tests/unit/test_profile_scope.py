@@ -91,6 +91,8 @@ async def test_async_profile_distinguishes_missing_from_empty(httpx_mock: HTTPXM
 @pytest.mark.parametrize("use_async", [False, True])
 @pytest.mark.parametrize("failure", [
     {"success": False},
+    {"ok": False},
+    {"success": True, "ok": False},
     {"error": "profile lookup failed"},
     {"success": True, "error": {"message": "profile lookup failed"}},
 ])
@@ -108,7 +110,9 @@ async def test_profile_rejects_contradictory_failure_receipt(
 
 
 @pytest.mark.parametrize("use_async", [False, True])
-@pytest.mark.parametrize("metadata", [{}, {"success": True}, {"error": None}, {"error": ""}])
+@pytest.mark.parametrize("metadata", [
+    {}, {"success": True}, {"ok": True}, {"error": None}, {"error": ""},
+])
 async def test_profile_accepts_empty_text_and_non_failure_metadata(
     httpx_mock: HTTPXMock, use_async: bool, metadata: dict
 ) -> None:
