@@ -108,3 +108,44 @@ def test_diagnostics_rejects_event_id_when_outbox_not_initialized(action, tmp_pa
     main(["--home", str(tmp_path)])
     assert json.loads(capsys.readouterr().out) == {"status": "not_initialized", "queue": {}}
     assert not (tmp_path / "plugin-data").exists()
+
+
+def test_diagnostics_reads_counts_and_attention_from_one_snapshot(tmp_path, capsys, monkeypatch):
+    import sqlite3
+
+    box = Outbox(tmp_path / "plugin-data" / "memoria")
+    box.enqueue("binding", {"content": "fixture"}, "history")
+    row = box.claim("binding")
+    # WAL allows the real worker to finish while the diagnostic reader is active.
+    # This is test-only; the plugin does not change the database journal mode.
+    with box.db() as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+
+    original_connect = sqlite3.connect
+    completed = []
+
+    class InterleavedReader(sqlite3.Connection):
+        def execute(self, sql, parameters=()):
+            if "WHERE state NOT IN" in sql and not completed:
+                # Deterministically finish after the aggregate query, before the detail query.
+                completed.append(box.finish(row["id"], "done", claim_token=row["claim_token"]))
+            return super().execute(sql, parameters)
+
+    def connect(database, *args, **kwargs):
+        if isinstance(database, str) and database.endswith("?mode=ro"):
+            kwargs["factory"] = InterleavedReader
+        return original_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    main(["--home", str(tmp_path)])
+    report = json.loads(capsys.readouterr().out)
+    assert completed == [True]
+    assert report["queue"] == [{"binding": "binding", "state": "inflight", "count": 1}]
+    assert [(event["id"], event["state"]) for event in report["needs_attention"]] == [
+        (row["id"], "inflight")
+    ]
+    # A subsequent fresh inspection now sees the completed event consistently.
+    main(["--home", str(tmp_path)])
+    report = json.loads(capsys.readouterr().out)
+    assert report["queue"] == [{"binding": "binding", "state": "done", "count": 1}]
+    assert report["needs_attention"] == []

@@ -33,6 +33,10 @@ def main(argv=None):
     try:
         columns = {r["name"] for r in db.execute("PRAGMA table_info(events)")}
         with db:
+            if mode == "ro":
+                # The connection context alone does not start a transaction for SELECTs.
+                # Keep queue counts, the cursor, and attention rows in one read snapshot.
+                db.execute("BEGIN")
             if args.retry or args.discard:
                 if __package__:
                     from .outbox import expire_inflight
