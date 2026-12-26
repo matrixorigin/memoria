@@ -22,7 +22,9 @@ PAGE_ROWS = [
 ]
 # The second page is shorter than requested but has a continuation cursor.
 # The final page is full but is explicitly terminal.
-NEXT_CURSORS = ["e" * 32, "d" * 32, None]
+# Keep the same hexadecimal IDs but vary the spelling so rebuilding a cursor
+# from the final row or normalizing its case cannot pass unnoticed.
+NEXT_CURSORS = ["eE" * 16, "Dd" * 16, None]
 
 
 def prepare_pages(httpx_mock):
@@ -41,8 +43,7 @@ def prepare_pages(httpx_mock):
 
 def assert_page(page, index):
     assert [(item.memory_id, item.content, item.memory_type) for item in page.items] == [
-        (row["memory_id"], row["content"], row["memory_type"])
-        for row in PAGE_ROWS[index]
+        (row["memory_id"], row["content"], row["memory_type"]) for row in PAGE_ROWS[index]
     ]
     assert page.next_cursor == NEXT_CURSORS[index]
 
@@ -50,8 +51,8 @@ def assert_page(page, index):
 def assert_requests(httpx_mock):
     assert [dict(request.url.params) for request in httpx_mock.get_requests()] == [
         {"limit": "2"},
-        {"limit": "2", "cursor": "e" * 32},
-        {"limit": "2", "cursor": "d" * 32},
+        {"limit": "2", "cursor": NEXT_CURSORS[0]},
+        {"limit": "2", "cursor": NEXT_CURSORS[1]},
     ]
 
 
