@@ -1,5 +1,6 @@
 """Public SDK context managers must release their HTTP connection pools."""
 
+import asyncio
 from contextlib import nullcontext
 
 import pytest
@@ -66,5 +67,28 @@ async def test_async_context_closes_pool_on_all_exit_paths(httpx_mock, outcome):
                 if outcome == "caller_error":
                     raise RuntimeError("caller failure")
         check_read(client, outcome, caught, httpx_mock.get_requests(), asynchronous=True)
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_owner_closes_pool_and_propagates_cancellation(httpx_mock):
+    httpx_mock.add_response(method="GET", url=PROFILE_URL, json=PROFILE)
+    client = AsyncMemoriaClient(base_url=BASE_URL, api_key="synthetic-key", max_retries=0)
+
+    async def owner():
+        async with client:
+            assert (await client.profile.me()).profile == PROFILE["profile"]
+            assert not client._ahttp.is_closed
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()
+            await asyncio.sleep(0)  # Deliver cancellation inside the context.
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.create_task(owner())
+        assert client._ahttp.is_closed
+        assert len(httpx_mock.get_requests()) == 1
     finally:
         await client.aclose()
