@@ -44,13 +44,15 @@ class Config:
         cfg = cls(**values)
         if not isinstance(cfg.api_url, str):
             raise ValueError("api_url must be a string")  # noqa: TRY004
+        # urlsplit loses an empty query, but HTTPX appends request paths after the '?'.
+        if "?" in cfg.api_url:
+            raise ValueError("api_url must not include a query string or a trailing '?'")
         parsed = urlsplit(cfg.api_url)
         if (
             parsed.scheme not in {"https", "http"}
             or not parsed.hostname
             or parsed.username
             or parsed.password
-            or parsed.query
             or parsed.fragment
             or parsed.path not in {"", "/"}
         ):
