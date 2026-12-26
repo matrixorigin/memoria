@@ -189,3 +189,37 @@ def test_delete_does_not_report_pending_request_as_complete(invoke, resource, bo
     assert len(requests) == 1
     assert requests[0].method == "DELETE"
     assert delays == []
+
+
+@pytest.mark.parametrize("resource", ["branches", "snapshots", "memories"])
+@pytest.mark.parametrize(
+    "body,content_type",
+    [
+        ({"success": False}, "application/json"),
+        ({"ok": False, "deleted": True}, "application/problem+json"),
+        ({"success": True, "error": {"code": "not_deleted"}}, "text/plain"),
+    ],
+)
+def test_delete_rejects_explicit_failure_without_replay(invoke, resource, body, content_type):
+    call, delays = invoke
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=body, headers={"Content-Type": content_type})
+
+    with pytest.raises(MemoriaResponseError, match="delete"):
+        call(handler, resource, unsafe=True)
+    assert len(requests) == 1
+    assert requests[0].method == "DELETE"
+    assert delays == []
+
+
+def test_delete_preserves_successful_receipt_with_warning(invoke):
+    call, delays = invoke
+
+    def handler(request):
+        return httpx.Response(200, json={"ok": True, "error": None, "warning": "already absent"})
+
+    assert call(handler, "memories") is None
+    assert delays == []

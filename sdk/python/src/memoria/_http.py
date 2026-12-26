@@ -161,6 +161,22 @@ def _is_empty_success(resp: httpx.Response, reject_empty_json: bool) -> bool:
     return not (reject_empty_json and resp.status_code == 200 and _has_json_media_type(resp))
 
 
+def _decode_success_body(resp: httpx.Response) -> Any:
+    """Decode once, preserving legacy text confirmations and JSON retry handling."""
+    try:
+        data = resp.json()
+    except Exception:
+        if _has_json_media_type(resp):
+            raise
+        return resp.text
+
+    # Named deletes return None, so their callers cannot inspect a failure receipt.
+    if resp.request.method == "DELETE" and isinstance(data, dict):
+        if data.get("success") is False or data.get("ok") is False or data.get("error"):
+            raise MemoriaResponseError("Invalid delete response: server reported a failure")
+    return data
+
+
 def _map_error(resp: httpx.Response) -> MemoriaAPIError:
     """Convert an error HTTP response to the appropriate exception subclass."""
     try:
@@ -366,25 +382,20 @@ class _HttpTransport:
             if resp.is_success:
                 if _is_empty_success(resp, reject_empty_json):
                     return None
-                if _has_json_media_type(resp):
-                    try:
-                        return resp.json()
-                    except ValueError as exc:
-                        # The response was received, so a write may already
-                        # have committed. Only safe requests or explicit
-                        # unsafe-write opt-in may replay it.
-                        if attempt < self._max_retries and (
-                            _is_idempotent(method, idempotent) or self._retry_unsafe_writes
-                        ):
-                            time.sleep(_backoff(attempt))
-                            continue
-                        raise MemoriaConnectionError(
-                            "Invalid JSON response from Memoria API"
-                        ) from exc
                 try:
-                    return resp.json()
-                except Exception:
-                    return resp.text
+                    return _decode_success_body(resp)
+                except ValueError as exc:
+                    # The response was received, so a write may already
+                    # have committed. Only safe requests or explicit
+                    # unsafe-write opt-in may replay it.
+                    if attempt < self._max_retries and (
+                        _is_idempotent(method, idempotent) or self._retry_unsafe_writes
+                    ):
+                        time.sleep(_backoff(attempt))
+                        continue
+                    raise MemoriaConnectionError(
+                        "Invalid JSON response from Memoria API"
+                    ) from exc
 
             if (
                 _should_retry(method, resp.status_code, self._retry_unsafe_writes, idempotent)
@@ -437,25 +448,20 @@ class _HttpTransport:
             if resp.is_success:
                 if _is_empty_success(resp, reject_empty_json):
                     return None
-                if _has_json_media_type(resp):
-                    try:
-                        return resp.json()
-                    except ValueError as exc:
-                        # The response was received, so a write may already
-                        # have committed. Only safe requests or explicit
-                        # unsafe-write opt-in may replay it.
-                        if attempt < self._max_retries and (
-                            _is_idempotent(method, idempotent) or self._retry_unsafe_writes
-                        ):
-                            await _async_backoff(attempt)
-                            continue
-                        raise MemoriaConnectionError(
-                            "Invalid JSON response from Memoria API"
-                        ) from exc
                 try:
-                    return resp.json()
-                except Exception:
-                    return resp.text
+                    return _decode_success_body(resp)
+                except ValueError as exc:
+                    # The response was received, so a write may already
+                    # have committed. Only safe requests or explicit
+                    # unsafe-write opt-in may replay it.
+                    if attempt < self._max_retries and (
+                        _is_idempotent(method, idempotent) or self._retry_unsafe_writes
+                    ):
+                        await _async_backoff(attempt)
+                        continue
+                    raise MemoriaConnectionError(
+                        "Invalid JSON response from Memoria API"
+                    ) from exc
 
             if (
                 _should_retry(method, resp.status_code, self._retry_unsafe_writes, idempotent)
