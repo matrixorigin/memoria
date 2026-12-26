@@ -3,7 +3,37 @@
 import json
 from types import SimpleNamespace
 
+import pytest
 from memoria_hermes import outbox
+
+
+def test_enqueue_reclaims_expired_capacity_before_first_claim_after_restart(tmp_path, monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(outbox, "time", SimpleNamespace(time=lambda: now))
+    directory = tmp_path / "state"
+    original = outbox.Outbox(directory, capacity=1)
+    for binding in ("current", "other"):
+        assert original.enqueue(binding, {"content": "older"}, "first")
+    old = original.claim("current")
+    assert original.claim("other")
+
+    restarted = outbox.Outbox(directory, capacity=1)
+    now = 220.0  # The 120-second lease has not yet been exceeded.
+    with pytest.raises(ValueError, match="capture_queue_full"):
+        restarted.enqueue("current", {"content": "newer"}, "second")
+
+    # A new turn can arrive before the worker has called claim() to recover the queue.
+    now = 221.0
+    assert restarted.enqueue("current", {"content": "newer"}, "second")
+    assert restarted.counts("current") == {"uncertain": 1, "pending": 1}
+    assert restarted.counts("other") == {"inflight": 1}
+    assert not original.finish(old["id"], "done", claim_token=old["claim_token"])
+
+    new = restarted.claim("current")
+    assert json.loads(new["payload"]) == {"content": "newer"}
+    assert restarted.finish(new["id"], "done", claim_token=new["claim_token"])
+    assert restarted.claim("current") is None
+    assert restarted.counts("current") == {"uncertain": 1, "done": 1}
 
 
 def test_delayed_capture_does_not_block_ready_events(tmp_path, monkeypatch):
