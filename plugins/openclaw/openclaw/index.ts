@@ -1340,7 +1340,11 @@ const plugin = {
           execute: async (_toolCallId: string, rawParams: unknown) => {
             const params = asRecord(rawParams) ?? {};
             const userId = resolveUserId(config, ctx, readString(params, "userId"));
-            const name = readString(params, "name", { required: true, label: "name" })!;
+            const name = readString(params, "name", {
+              required: true,
+              label: "name",
+              preserveWhitespace: true,
+            })!;
             const fromSnapshot = readString(params, "fromSnapshot");
             const fromTimestamp = readString(params, "fromTimestamp");
             if (fromSnapshot && fromTimestamp) {
@@ -1450,7 +1454,11 @@ const plugin = {
           execute: async (_toolCallId: string, rawParams: unknown) => {
             const params = asRecord(rawParams) ?? {};
             const userId = resolveUserId(config, ctx, readString(params, "userId"));
-            const source = readString(params, "source", { required: true, label: "source" })!;
+            const source = readString(params, "source", {
+              required: true,
+              label: "source",
+              preserveWhitespace: true,
+            })!;
             const strategy = readString(params, "strategy") ?? "append";
             if (!["append", "replace"].includes(strategy)) {
               throw new Error("strategy must be one of append, replace");
@@ -1483,7 +1491,11 @@ const plugin = {
           execute: async (_toolCallId: string, rawParams: unknown) => {
             const params = asRecord(rawParams) ?? {};
             const userId = resolveUserId(config, ctx, readString(params, "userId"));
-            const source = readString(params, "source", { required: true, label: "source" })!;
+            const source = readString(params, "source", {
+              required: true,
+              label: "source",
+              preserveWhitespace: true,
+            })!;
             const limit = clampInt(readNumber(params, "limit"), 1, 500, 50);
             const result = await client.branchDiff({ userId, source, limit });
             return jsonResult({
