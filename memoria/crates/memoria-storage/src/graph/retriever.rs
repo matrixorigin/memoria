@@ -124,14 +124,14 @@ impl<'a> ActivationRetriever<'a> {
             }
         }
 
-        if anchors.is_empty() {
-            return Ok(vec![]);
-        }
-
         // 2. Entity recall via NER on query
         let (entity_anchors, entity_memory_ids) = self.entity_recall(user_id, query).await;
         for (nid, weight) in &entity_anchors {
             anchors.entry(nid.clone()).or_insert(0.8 * weight);
+        }
+
+        if anchors.is_empty() {
+            return Ok(vec![]);
         }
 
         // 3. Spreading activation
