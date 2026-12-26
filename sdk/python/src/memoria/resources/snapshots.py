@@ -62,6 +62,14 @@ def _parse_created_snapshot(data: Any) -> Snapshot:
     return Snapshot.from_dict(data)
 
 
+def _check_bulk_delete_response(data: Any) -> None:
+    # Bulk deletion uses POST and is not covered by the transport's DELETE checks.
+    if isinstance(data, dict) and (
+        data.get("success") is False or data.get("ok") is False or data.get("error")
+    ):
+        raise MemoriaResponseError("Invalid snapshot bulk delete response: server reported failure")
+
+
 def _check_rollback_response(data: Any, name: str) -> None:
     # Preserve legacy acknowledgements. The transport maps 204, empty bodies
     # and JSON null to None. A named receipt must confirm this exact snapshot.
@@ -191,7 +199,8 @@ class SnapshotsResource:
             self._client._request("DELETE", _snapshot_path(name), idempotent=False)
         else:
             body = _strip_none({"names": names, "prefix": prefix, "older_than": older_than})
-            self._client._request("POST", "/v1/snapshots/delete", json=body)
+            data = self._client._request("POST", "/v1/snapshots/delete", json=body)
+            _check_bulk_delete_response(data)
 
 
 class AsyncSnapshotsResource:
@@ -254,4 +263,5 @@ class AsyncSnapshotsResource:
             await self._client._arequest("DELETE", _snapshot_path(name), idempotent=False)
         else:
             body = _strip_none({"names": names, "prefix": prefix, "older_than": older_than})
-            await self._client._arequest("POST", "/v1/snapshots/delete", json=body)
+            data = await self._client._arequest("POST", "/v1/snapshots/delete", json=body)
+            _check_bulk_delete_response(data)
