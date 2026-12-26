@@ -153,6 +153,21 @@ describe("Group 2: Memory Context Injection", () => {
   // ── formatMemoryList ─────────────────────────────────────
 
   describe("formatMemoryList", () => {
+    it.each([[136,"e\u0301"],[135,"🇨🇳"],[135,"👩‍💻"],[135,"👍🏽"]] as const)(
+      "does not split a grapheme at the preview boundary (%s, %s)",
+      (length, glyph) => {
+        const prefix = "a".repeat(length);
+        expect(formatMemoryList([mem({content: prefix + glyph + " suffix"})]))
+          .toBe(`1. [memory] memoryId="test-id" ${prefix}...`);
+      },
+    );
+
+    it("retains a complete grapheme within the preview budget", () => {
+      const prefix = "a".repeat(130);
+      expect(formatMemoryList([mem({content: prefix + "🇨🇳 Shanghai"})]))
+        .toBe(`1. [memory] memoryId="test-id" ${prefix}🇨🇳 Sh...`);
+    });
+
     it("does not split a supplementary character at the default preview limit", () => {
       const prefix = "a".repeat(136);
       const result = formatMemoryList([mem({ content: prefix + "𠮷野家です" })]);
