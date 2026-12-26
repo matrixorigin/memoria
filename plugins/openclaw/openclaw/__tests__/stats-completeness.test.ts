@@ -3,7 +3,7 @@ import plugin from "../index.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
-function statsTool(nextCursor: string | null) {
+function statsTool(nextCursor: string | null, backend: "api" | "embedded") {
   const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
     const pathname = new URL(input).pathname;
     if (init?.method !== "GET") {
@@ -34,7 +34,7 @@ function statsTool(nextCursor: string | null) {
   let toolFactory: ((ctx: Record<string, unknown>) => Array<Record<string, any>>) | undefined;
   plugin.register({
     pluginConfig: {
-      backend: "api",
+      backend,
       apiUrl: "https://memoria.example.com",
       apiKey: "test-key",
       maxListPages: 1,
@@ -53,14 +53,17 @@ function statsTool(nextCursor: string | null) {
 
 describe("memory_stats count completeness", () => {
   it.each([
-    { nextCursor: "a".repeat(32), incomplete: true },
-    { nextCursor: null, incomplete: false },
-  ])("distinguishes active-count completeness: $incomplete", async ({ nextCursor, incomplete }) => {
-    const { stats, fetchMock } = statsTool(nextCursor);
+    { backend: "api", nextCursor: "a".repeat(32), incomplete: true },
+    { backend: "api", nextCursor: null, incomplete: false },
+    // An embedded configuration with API settings also uses HTTP in this build.
+    { backend: "embedded", nextCursor: "a".repeat(32), incomplete: true },
+    { backend: "embedded", nextCursor: null, incomplete: false },
+  ] as const)("reports REST counts for $backend, incomplete: $incomplete", async ({ backend, nextCursor, incomplete }) => {
+    const { stats, fetchMock } = statsTool(nextCursor, backend);
     const result = await stats.execute("stats", {});
     const data = result.details;
     expect(data).toMatchObject({
-      backend: "api",
+      backend,
       activeMemoryCount: 2,
       byType: { semantic: 1, episodic: 1 },
       snapshotCount: 0,
