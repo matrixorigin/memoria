@@ -93,3 +93,18 @@ def test_diagnostics_rejects_empty_action_event_id(action, initialized, tmp_path
         assert len(listed["needs_attention"]) == 1
     else:
         assert listed["status"] == "not_initialized"
+
+
+@pytest.mark.parametrize("action", ["--retry", "--discard", "--after"])
+def test_diagnostics_rejects_event_id_when_outbox_not_initialized(action, tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--home", str(tmp_path), action, "missing"])
+    assert exc.value.code == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "Outbox is not initialized" in result.err
+    assert not (tmp_path / "plugin-data").exists()
+
+    main(["--home", str(tmp_path)])
+    assert json.loads(capsys.readouterr().out) == {"status": "not_initialized", "queue": {}}
+    assert not (tmp_path / "plugin-data").exists()

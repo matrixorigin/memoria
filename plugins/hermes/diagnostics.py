@@ -23,6 +23,8 @@ def main(argv=None):
         parser.error("--discard requires a non-empty event ID")
     path = args.home.resolve() / "plugin-data" / "memoria" / "outbox.sqlite3"
     if not path.exists():
+        if args.retry is not None or args.discard is not None or args.after is not None:
+            parser.error("Outbox is not initialized; cannot resolve event ID")
         print(json.dumps({"status": "not_initialized", "queue": {}}))
         return
     mode = "rw" if args.retry or args.discard else "ro"
