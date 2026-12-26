@@ -3246,6 +3246,20 @@ fn cmd_benchmark(
     out: Option<&str>,
     validate_only: bool,
 ) -> Result<()> {
+    let mut executor = None;
+    cmd_benchmark_with_executor(dataset, out, validate_only, |scenario| {
+        executor
+            .get_or_insert_with(|| benchmark::BenchmarkExecutor::new(api_url, token))
+            .execute(scenario)
+    })
+}
+
+fn cmd_benchmark_with_executor(
+    dataset: &str,
+    out: Option<&str>,
+    validate_only: bool,
+    mut execute: impl FnMut(&benchmark::Scenario) -> benchmark::ScenarioExecution,
+) -> Result<()> {
     fn print_category_breakdown(
         heading: &str,
         values: &std::collections::HashMap<String, benchmark::CategoryBreakdown>,
@@ -3333,12 +3347,21 @@ fn cmd_benchmark(
         );
     }
 
-    let executor = benchmark::BenchmarkExecutor::new(api_url, token);
     let mut executions = std::collections::HashMap::new();
+    let mut failed_scenarios = 0usize;
 
     for scenario in &ds.scenarios {
         print!("  Running {}...", scenario.scenario_id);
-        let exec = executor.execute(scenario);
+        let exec = execute(scenario);
+        if exec.error.is_some()
+            || exec.step_results.iter().any(|step| !step.success)
+            || exec
+                .assertion_results
+                .iter()
+                .any(|assertion| assertion.error.is_some())
+        {
+            failed_scenarios += 1;
+        }
         let result = benchmark::score_scenario(scenario, &exec);
         let icon = match result.grade.as_str() {
             "S" | "A" => "✅",
@@ -3412,8 +3435,16 @@ fn cmd_benchmark(
             .with_context(|| format!("failed to write benchmark report to {path}"))?;
         println!("  Saved: {path}");
     }
+    // Preserve the report and finish all scenarios, but fail the command when
+    // the measured run was incomplete due to execution errors (not low scores).
+    if failed_scenarios > 0 {
+        anyhow::bail!("benchmark execution failed in {failed_scenarios} scenario(s)");
+    }
     Ok(())
 }
+
+#[cfg(test)]
+mod benchmark_command_tests;
 
 // ── Main ──────────────────────────────────────────────────────────────────────
 
