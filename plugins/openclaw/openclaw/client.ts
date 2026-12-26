@@ -480,8 +480,14 @@ export class MemoriaClient {
 
     const limitations = [
       ...(list.limitations ?? []),
-      "Statistics are derived from Rust MCP text output. Inactive-memory and entity totals are unavailable.",
+      // getSession uses HTTP even when the configured backend is embedded.
+      "Statistics are derived from REST API memory lists. Inactive-memory and entity totals are unavailable.",
     ];
+    if (list.partial) {
+      limitations.push(
+        "Active-memory and per-type counts are based on an incomplete memory scan and may be lower than actual totals.",
+      );
+    }
 
     let snapshotCount: number | null = null;
     try {
