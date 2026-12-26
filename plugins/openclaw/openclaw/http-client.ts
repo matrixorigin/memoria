@@ -527,6 +527,14 @@ export class MemoriaHttpTransport {
   }
 
   private formatMemoryItems(items: unknown[]): string {
+    // Dropping a malformed hit can turn an ambiguous memory_forget query
+    // into a single match that the tool deletes without asking for an ID.
+    for (const item of items) {
+      const row = this.asRecord(item);
+      if (typeof row?.memory_id !== "string" || !row.memory_id.trim() || typeof row.content !== "string") {
+        throw new Error("Invalid Memoria API memory list response: invalid memory record");
+      }
+    }
     return JSON.stringify(items);
   }
 

@@ -1026,12 +1026,14 @@ const plugin = {
               );
             }
 
-            const result = await client.deleteMemory({
-              userId,
-              memoryId: candidates[0].memory_id,
-              reason,
-            });
-            return textResult(`Forgot memory ${candidates[0].memory_id}.`, {
+            // Explicit purge selectors accept comma-separated IDs and trim each one.
+            // A search hit must identify exactly one memory without rewriting its ID.
+            const candidateId = candidates[0].memory_id;
+            if (candidateId.includes(",") || candidateId !== candidateId.trim()) {
+              throw new Error("Cannot forget by query: expected a single memory ID");
+            }
+            const result = await client.deleteMemory({ userId, memoryId: candidateId, reason });
+            return textResult(`Forgot memory ${candidateId}.`, {
               ok: true,
               userId,
               result,
