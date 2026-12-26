@@ -68,3 +68,28 @@ async def test_async_apply_rejects_incomplete_success_receipt(
     httpx_mock.add_response(method="POST", json={"applied_adds": ["memory-1"]})
     with pytest.raises(MemoriaResponseError, match="applied_updates"):
         await async_client.branches.apply("feature", adds=["memory-1"])
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "failure",
+    [{"success": False}, {"ok": False}, {"error": {"reason": "rolled back"}}],
+    ids=["success-false", "ok-false", "error"],
+)
+async def test_apply_rejects_explicit_failure_receipt(
+    use_async: bool,
+    failure: dict[str, object],
+    sync_client: MemoriaClient,
+    async_client: AsyncMemoriaClient,
+    httpx_mock: HTTPXMock,
+) -> None:
+    receipt = {name: [] for name in _FIELDS}
+    receipt["applied_adds"] = ["memory-1"]
+    receipt.update(failure)
+    httpx_mock.add_response(method="POST", json=receipt)
+
+    with pytest.raises(MemoriaResponseError, match="server reported a failure"):
+        if use_async:
+            await async_client.branches.apply("feature", adds=["memory-1"])
+        else:
+            sync_client.branches.apply("feature", adds=["memory-1"])

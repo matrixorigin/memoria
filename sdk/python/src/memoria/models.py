@@ -327,7 +327,7 @@ class ApplyResult:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> ApplyResult:
-        d = _require_object(d, "branch apply")
+        d = _require_memory_result(d, "branch apply")
         return cls(
             applied_adds=_parse_apply_ids(d, "applied_adds"),
             applied_updates=_parse_apply_ids(d, "applied_updates"),
