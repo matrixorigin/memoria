@@ -38,12 +38,27 @@ def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None}
 
 
-def _validate_batch_write_fields(items: list[dict[str, Any]]) -> None:
+def _validate_write_branch(branch: object) -> None:
+    # The API trims names and treats blanks as omitted. That can silently
+    # redirect a write, even by ID when two branches share the same memory.
+    if branch is not None and (
+        not isinstance(branch, str) or not branch or branch != branch.strip()
+    ):
+        raise MemoriaValidationError(
+            "branch must be a non-empty string without surrounding whitespace or None"
+        )
+
+
+def _validate_batch_write_fields(items: list[dict[str, Any]], branch: str | None) -> None:
     # Match the API's validate_batch_write_fields, including its field order.
     # A JSON null is equivalent to omission. Zero and empty strings are explicit.
     for field in ("idempotency_key", "observed_at", "initial_confidence"):
         if any(isinstance(item, dict) and item.get(field) is not None for item in items):
             raise MemoriaValidationError(f"store_batch: {field} requires memories.store()")
+    _validate_write_branch(branch)
+    for item in items:
+        if isinstance(item, dict):
+            _validate_write_branch(item.get("branch"))
 
 
 def _parse_memory_list(data: Any, expected_count: int) -> builtins.list[Memory]:
@@ -324,9 +339,15 @@ def _normalize_fulltext_memory_types(
     return normalized or None
 
 
-def _validate_top_k(top_k: int, operation: str) -> None:
+def _validate_retrieval_options(
+    operation: str, top_k: int, subject_id: str | None, branch: str | None
+) -> None:
     if type(top_k) is not int or not 1 <= top_k <= 100:
         raise MemoriaValidationError(f"{operation}: top_k must be an integer between 1 and 100")
+    # The API drops a blank subject and resolves a blank branch to the active branch.
+    for name, value in (("subject_id", subject_id), ("branch", branch)):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise MemoriaValidationError(f"{operation}: {name} must be a non-empty string")
 
 
 def _validate_fulltext_search(
@@ -356,9 +377,11 @@ def _validate_fulltext_search(
         raise MemoriaValidationError(
             f"fulltext_search: query must not exceed {_FULLTEXT_QUERY_MAX_BYTES} bytes"
         )
-    # Storage drops ASCII underlines. Preserve non-ASCII queries with underscores
-    # for the server because Rust recognizes more alphabetic characters than Python.
-    if not any(char.isalnum() for char in query) and (query.isascii() or "_" not in query):
+    # Python isalnum misses cased symbols such as ⓐ that Rust treats as alphabetic.
+    # Keep forwarding non-ASCII queries with underscores to the server.
+    if (query.isascii() or "_" not in query) and not any(
+        char.isalnum() or char.islower() or char.isupper() for char in query
+    ):
         raise MemoriaValidationError(
             "fulltext_search: query must contain at least one Unicode letter or number"
         )
@@ -382,17 +405,32 @@ def _validate_fulltext_search(
 def _validate_correction_filters(
     subject_id: str | None,
     memory_types: list[str] | None,
+    branch: str | None,
 ) -> None:
+    # The API trims branch names and uses the active branch for a blank value.
+    # Reject ambiguous overrides before the server selects a memory to overwrite.
+    if branch is not None and (
+        not isinstance(branch, str) or not branch or branch != branch.strip()
+    ):
+        raise MemoriaValidationError(
+            "correct_by_query: branch must be a non-empty string without surrounding whitespace"
+        )
     # The server drops blank filters before picking a single memory to overwrite.
     # An explicit [] already means unrestricted types, just like omission.
     if isinstance(subject_id, str) and not subject_id.strip():
         raise MemoriaValidationError("correct_by_query: subject_id must not be blank")
+    _checked_retrieval_types("correct_by_query", memory_types)
+
+
+def _checked_retrieval_types(operation: str, memory_types: list[str] | None) -> list[str] | None:
+    # The API drops blank entries. A non-empty filter must not become unrestricted.
     if (
         isinstance(memory_types, (list, tuple))
         and memory_types
         and all(isinstance(value, str) and not value.strip() for value in memory_types)
     ):
-        raise MemoriaValidationError("correct_by_query: memory_types must not be all blank")
+        raise MemoriaValidationError(f"{operation}: memory_types must not be all blank")
+    return memory_types
 
 
 def _validate_purge_selectors(
@@ -511,7 +549,7 @@ class MemoriesResource:
         expected_count = len(items)
         if expected_count > 100:
             raise MemoriaValidationError("store_batch: items must not exceed 100")
-        _validate_batch_write_fields(items)
+        _validate_batch_write_fields(items, branch)
         # Server field name is "memories", not "items"
         body: dict[str, Any] = {"memories": items}
         if branch is not None:
@@ -535,7 +573,7 @@ class MemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("retrieve: session_scope requires session_id")
-        _validate_top_k(top_k, "retrieve")
+        _validate_retrieval_options("retrieve", top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -543,7 +581,7 @@ class MemoriesResource:
                 "session_id": session_id,
                 "session_scope": session_scope,
                 "subject_id": subject_id,
-                "memory_types": memory_types,
+                "memory_types": _checked_retrieval_types("retrieve", memory_types),
                 "explain": explain if explain is not False else None,
                 "branch": branch,
             }
@@ -565,7 +603,7 @@ class MemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("search: session_scope requires session_id")
-        _validate_top_k(top_k, "search")
+        _validate_retrieval_options("search", top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -573,7 +611,7 @@ class MemoriesResource:
                 "session_id": session_id,
                 "session_scope": session_scope,
                 "subject_id": subject_id,
-                "memory_types": memory_types,
+                "memory_types": _checked_retrieval_types("search", memory_types),
                 "explain": explain if explain is not False else None,
                 "branch": branch,
             }
@@ -697,6 +735,7 @@ class MemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> Memory:
+        _validate_write_branch(branch)
         body = _strip_none({"new_content": new_content, "reason": reason, "branch": branch})
         # PUT, but not idempotent: the server mints a replacement record and
         # supersedes the original, so a replay 404s or creates a second one.
@@ -719,7 +758,7 @@ class MemoriesResource:
     ) -> Memory:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("correct_by_query: session_scope requires session_id")
-        _validate_correction_filters(subject_id, memory_types)
+        _validate_correction_filters(subject_id, memory_types, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -744,6 +783,7 @@ class MemoriesResource:
     ) -> None:
         # A retry may follow an active-branch change or delete a restored memory.
         # Only pre-send failures are safe to retry without explicit opt-in.
+        _validate_write_branch(branch)
         params = _strip_none({"reason": reason, "branch": branch})
         self._client._request("DELETE", _memory_path(id), params=params, idempotent=False)
 
@@ -839,7 +879,7 @@ class AsyncMemoriesResource:
         expected_count = len(items)
         if expected_count > 100:
             raise MemoriaValidationError("store_batch: items must not exceed 100")
-        _validate_batch_write_fields(items)
+        _validate_batch_write_fields(items, branch)
         # Server field name is "memories", not "items"
         body: dict[str, Any] = {"memories": items}
         if branch is not None:
@@ -863,7 +903,7 @@ class AsyncMemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("retrieve: session_scope requires session_id")
-        _validate_top_k(top_k, "retrieve")
+        _validate_retrieval_options("retrieve", top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -871,7 +911,7 @@ class AsyncMemoriesResource:
                 "session_id": session_id,
                 "session_scope": session_scope,
                 "subject_id": subject_id,
-                "memory_types": memory_types,
+                "memory_types": _checked_retrieval_types("retrieve", memory_types),
                 "explain": explain if explain is not False else None,
                 "branch": branch,
             }
@@ -893,7 +933,7 @@ class AsyncMemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("search: session_scope requires session_id")
-        _validate_top_k(top_k, "search")
+        _validate_retrieval_options("search", top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -901,7 +941,7 @@ class AsyncMemoriesResource:
                 "session_id": session_id,
                 "session_scope": session_scope,
                 "subject_id": subject_id,
-                "memory_types": memory_types,
+                "memory_types": _checked_retrieval_types("search", memory_types),
                 "explain": explain if explain is not False else None,
                 "branch": branch,
             }
@@ -1025,6 +1065,7 @@ class AsyncMemoriesResource:
         reason: str | None = None,
         branch: str | None = None,
     ) -> Memory:
+        _validate_write_branch(branch)
         body = _strip_none({"new_content": new_content, "reason": reason, "branch": branch})
         # PUT, but not idempotent — see the sync path.
         data = await self._client._arequest(
@@ -1046,7 +1087,7 @@ class AsyncMemoriesResource:
     ) -> Memory:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("correct_by_query: session_scope requires session_id")
-        _validate_correction_filters(subject_id, memory_types)
+        _validate_correction_filters(subject_id, memory_types, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -1071,6 +1112,7 @@ class AsyncMemoriesResource:
     ) -> None:
         # A retry may follow an active-branch change or delete a restored memory.
         # Only pre-send failures are safe to retry without explicit opt-in.
+        _validate_write_branch(branch)
         params = _strip_none({"reason": reason, "branch": branch})
         await self._client._arequest(
             "DELETE", _memory_path(id), params=params, idempotent=False
