@@ -12,6 +12,17 @@ describe("memory search scores", () => {
     expect(resolveMemorySearchScore({ retrieval_score: null, confidence: -0.2 })).toBe(0);
   });
 
+  it("retains explicit zero and negative retrieval scores over confidence", () => {
+    expect(resolveMemorySearchScore({ retrieval_score: 0, confidence: 0.9 })).toBe(0);
+    expect(resolveMemorySearchScore({ retrieval_score: -0.25, confidence: 0.9 })).toBe(-0.25);
+  });
+
+  it("falls back only when the retrieval score is not finite", () => {
+    expect(resolveMemorySearchScore({ retrieval_score: NaN, confidence: 0.7 })).toBe(0.7);
+    expect(resolveMemorySearchScore({ retrieval_score: Infinity, confidence: 0.7 })).toBe(0.7);
+    expect(resolveMemorySearchScore({ retrieval_score: -Infinity, confidence: Infinity })).toBe(0);
+  });
+
   it("uses an explicit lowest score when the backend did not return one", () => {
     expect(resolveMemorySearchScore({ retrieval_score: null, confidence: null })).toBe(0);
   });
@@ -24,6 +35,26 @@ describe("memory search scores", () => {
         memory_type: "semantic",
         content: "High relevance",
         retrieval_score: 3.066,
+      },
+      {
+        memory_id: "zero",
+        memory_type: "semantic",
+        content: "Explicit zero relevance",
+        retrieval_score: 0,
+        confidence: 0.9,
+      },
+      {
+        memory_id: "negative",
+        memory_type: "semantic",
+        content: "Explicit negative relevance",
+        retrieval_score: -0.25,
+        confidence: 0.9,
+      },
+      {
+        memory_id: "legacy",
+        memory_type: "semantic",
+        content: "Legacy relevance",
+        confidence: 0.6,
       },
       {
         memory_id: "unknown",
@@ -48,9 +79,16 @@ describe("memory search scores", () => {
 
     try {
       const searchTool = toolFactory!({}).find((tool) => tool.name === "memory_search")!;
-      const result = await searchTool.execute("call-1", { query: "relevance", topK: 2 });
-      expect(result.details.results[0].score).toBe(3.066);
-      expect(result.details.results[1].score).toBe(0);
+      const result = await searchTool.execute("call-1", { query: "relevance", topK: 5 });
+      expect(result.details.results.map((entry: { path: string; score: number }) => [
+        entry.path, entry.score,
+      ])).toEqual([
+        ["memoria://high", 3.066],
+        ["memoria://zero", 0],
+        ["memoria://negative", -0.25],
+        ["memoria://legacy", 0.6],
+        ["memoria://unknown", 0],
+      ]);
     } finally {
       globalThis.fetch = originalFetch;
     }
