@@ -15,6 +15,18 @@ failed_receipts = pytest.mark.parametrize(
         ("run", "governance", {"error": "failed", "skipped": True, "cooldown_remaining_s": 5}),
         ("consolidate", "consolidate", {"error": {"code": "failed"}, "status": "done"}),
         ("reflect", "reflect", {"ok": False, "candidates": [{"signal": "stale"}]}),
+        # A positive flag cannot override another explicit failure in the same receipt.
+        ("run", "governance", {"ok": True, "success": False, "quarantined": 3}),
+        (
+            "consolidate",
+            "consolidate",
+            {"ok": True, "success": True, "error": "failed", "status": "done"},
+        ),
+        (
+            "reflect",
+            "reflect",
+            {"success": True, "ok": False, "candidates": [{"signal": "stale"}]},
+        ),
     ],
 )
 
