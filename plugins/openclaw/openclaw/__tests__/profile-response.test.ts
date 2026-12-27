@@ -34,6 +34,8 @@ describe("profile response validation", () => {
 describe("profile failure receipts", () => {
   it.each([
     { profile: "stale profile", success: false },
+    { profile: "stale profile", ok: false },
+    { profile: null, ok: false },
     { profile: null, error: "profile lookup failed" },
     { profile: "", success: true, error: { code: "lookup_failed" } },
   ])("rejects explicit failure %j", async (body) => {
@@ -48,6 +50,8 @@ describe("profile failure receipts", () => {
 
   it.each([
     [{ profile: "valid", success: true, error: null }, "valid"],
+    [{ profile: "valid", ok: true }, "valid"],
+    [{ profile: null, ok: true }, null],
     [{ profile: "", error: "" }, null],
   ] as const)("preserves compatible success %j", async (body, profile) => {
     const mock = mockFetch();
