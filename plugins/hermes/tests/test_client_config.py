@@ -176,3 +176,48 @@ def test_config_rejects_invalid_api_port(port):
 @pytest.mark.parametrize("url", ["https://example.test", "http://[::1]:8100"])
 def test_config_accepts_valid_api_port(url):
     assert Config.from_values({"api_url": url}).api_url == url
+
+
+@pytest.mark.parametrize("branch", [" release", "main\t", "项目\u3000"])
+def test_ambiguous_branch_cannot_start_a_provider_or_replace_settings(factory, branch):
+    make, server = factory
+    provider = make(branch="release")
+    home = provider._home
+    path = home / "memoria.json"
+    original = path.read_bytes()
+
+    with pytest.raises(ValueError, match="branch"):
+        provider.save_config({"branch": branch}, str(home))
+    assert path.read_bytes() == original
+
+    path.write_text(json.dumps({"branch": branch, "auto_capture": True}))
+    fresh = type(provider)()
+    assert not fresh.is_available()
+    with pytest.raises(ValueError, match="branch"):
+        fresh.initialize("next", hermes_home=str(home))
+    assert not server.calls
+
+
+@pytest.mark.parametrize("invalid", [{"branch": " release "}, {"top_k": 0}])
+def test_partial_setup_does_not_redirect_writes_to_defaults(factory, invalid):
+    make, _ = factory
+    provider = make()
+    home = provider._home
+    path = home / "memoria.json"
+    settings = {"branch": "release 分支", "api_url": "http://localhost:8100", **invalid}
+    path.write_text(json.dumps(settings))
+    original = path.read_bytes()
+
+    with pytest.raises(ValueError):
+        provider.save_config({"auto_capture": "true"}, str(home))
+    assert path.read_bytes() == original
+
+    # Correcting the invalid setting keeps the other routing fields intact.
+    repair = {"branch": "release 分支"} if "branch" in invalid else {"top_k": 5}
+    provider.save_config(repair, str(home))
+    (backup,) = home.glob("memoria.json.invalid-*")
+    assert backup.read_bytes() == original
+    saved = Config.load(home)
+    assert saved.branch == "release 分支"
+    assert saved.api_url == "http://localhost:8100"
+    assert saved.auto_capture is False

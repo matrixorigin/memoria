@@ -63,9 +63,11 @@ const embeddingApiKeyArg = readArg("--embedding-api-key", "").trim();
 const embeddingBaseUrlArg = readArg("--embedding-base-url", "").trim();
 const embeddingDimArg = readArg("--embedding-dim", "").trim();
 
-const embeddingDim =
-  embeddingDimArg.length > 0 ? Number.parseInt(embeddingDimArg, 10) : undefined;
-if (embeddingDimArg.length > 0 && (!Number.isFinite(embeddingDim) || embeddingDim < 1)) {
+// An explicitly supplied empty or missing value is invalid, unlike omission.
+const embeddingDim = process.argv.includes("--embedding-dim") ? Number(embeddingDimArg) : undefined;
+if (embeddingDim !== undefined && (
+  !/^\+?[0-9]+$/.test(embeddingDimArg) || !Number.isSafeInteger(embeddingDim) || embeddingDim < 1
+)) {
   fail("embedding-dim must be a positive integer");
 }
 
@@ -153,7 +155,7 @@ if (mode === "cloud") {
   if (embeddingBaseUrlArg) {
     pluginConfig.embeddingBaseUrl = normalizeUrl(embeddingBaseUrlArg);
   }
-  if (typeof embeddingDim === "number" && Number.isFinite(embeddingDim)) {
+  if (embeddingDim !== undefined) {
     pluginConfig.embeddingDim = embeddingDim;
   }
 }

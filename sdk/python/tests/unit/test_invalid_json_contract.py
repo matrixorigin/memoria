@@ -53,7 +53,10 @@ def invoke(request, monkeypatch):
     return call, delays
 
 
-def test_branch_list_recovers_from_zero_byte_json(invoke):
+@pytest.mark.parametrize(
+    ("resource", "name"), [("branches", "main"), ("snapshots", "before-cleanup")]
+)
+def test_list_recovers_from_zero_byte_json(invoke, resource, name):
     call, delays = invoke
     requests = []
 
@@ -61,18 +64,20 @@ def test_branch_list_recovers_from_zero_byte_json(invoke):
         requests.append(request)
         if len(requests) == 1:
             return httpx.Response(200, headers={"Content-Type": "application/json"})
-        return httpx.Response(200, json={"branches": [{"name": "main"}]})
+        return httpx.Response(200, json={resource: [{"name": name}]})
 
-    records = call(handle, resource="branches")
-    assert [record.name for record in records] == ["main"]
+    records = call(handle, resource=resource)
+    assert [record.name for record in records] == [name]
     assert len(requests) == 2
     assert requests[0].method == requests[1].method == "GET"
+    assert requests[0].url.path == f"/v1/{resource}"
     assert requests[0].url == requests[1].url
     assert delays == [0.5]
 
 
+@pytest.mark.parametrize("resource", ["branches", "snapshots"])
 @pytest.mark.parametrize("retries", [0, 2])
-def test_branch_list_zero_byte_json_respects_retry_budget(invoke, retries):
+def test_list_zero_byte_json_respects_retry_budget(invoke, resource, retries):
     call, delays = invoke
     requests = []
 
@@ -81,12 +86,13 @@ def test_branch_list_zero_byte_json_respects_retry_budget(invoke, retries):
         return httpx.Response(200, headers={"Content-Type": "Application/Problem+JSON"})
 
     with pytest.raises(MemoriaConnectionError, match="Invalid JSON") as caught:
-        call(handle, resource="branches", retries=retries)
+        call(handle, resource=resource, retries=retries)
     assert isinstance(caught.value.__cause__, json.JSONDecodeError)
     assert len(requests) == retries + 1
     assert delays == [0.5, 1.0][:retries]
 
 
+@pytest.mark.parametrize("resource", ["branches", "snapshots"])
 @pytest.mark.parametrize(
     "status,media_type,body",
     [
@@ -96,13 +102,13 @@ def test_branch_list_zero_byte_json_respects_retry_budget(invoke, retries):
         (200, "text/plain", b""),
     ],
 )
-def test_branch_list_preserves_empty_responses(invoke, status, media_type, body):
+def test_list_preserves_empty_responses(invoke, resource, status, media_type, body):
     call, delays = invoke
 
     def handle(request):
         return httpx.Response(status, headers={"Content-Type": media_type}, content=body)
 
-    assert call(handle, resource="branches") == []
+    assert call(handle, resource=resource) == []
     assert delays == []
 
 

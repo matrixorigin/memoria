@@ -158,10 +158,67 @@ describe("listMemories cursor pagination", () => {
       expect(result.partial).toBe(partial);
       expect(result.limitations).toBeUndefined();
       expect(requests).toHaveLength(pages);
+      expect(requests.every((url) => !url.searchParams.has("session_id"))).toBe(true);
       expect(requests.every((url) => url.searchParams.get("memory_type") === "episodic")).toBe(true);
       expect(requests.map((url) => Number(url.searchParams.get("limit")))).toEqual(
         pages === 1 ? [1] : [3, 1],
       );
+    } finally {
+      client.close();
+    }
+  });
+
+  it.each([
+    { pages: 1, expected: [1], partial: true },
+    { pages: 2, expected: [1, 3], partial: false },
+  ])("keeps the session filter across $pages API pages", async ({ pages, expected, partial }) => {
+    const sessionId = "review +&/会话";
+    const rows = [0, 1, 2, 3].map((i) => ({
+      memory_id: memoryId(i), content: `${i}`, memory_type: "semantic",
+      session_id: i % 2 ? sessionId : "other",
+    }));
+    const f = mockFetch();
+    f.respondWithHandler((url) => {
+      const params = new URL(url).searchParams;
+      const session = params.get("session_id");
+      const cursor = params.get("cursor");
+      const matches = rows.filter((row) => !session || row.session_id === session);
+      const start = cursor ? matches.findIndex((row) => row.memory_id === cursor) + 1 : 0;
+      const items = matches.slice(start, start + 1);
+      const next = start + 1 < matches.length ? items[0].memory_id : null;
+      return { status: 200, body: { items, next_cursor: next } };
+    });
+    const client = new MemoriaClient(buildApiConfig({ maxListPages: pages }));
+    try {
+      const result = await client.listMemories({
+        userId: "u", limit: 2, memoryType: "semantic", sessionId,
+      });
+      expect(result.items.map((row) => row.memory_id)).toEqual(expected.map(memoryId));
+      expect(result.partial).toBe(partial);
+      expect(result.limitations).toBeUndefined();
+      expect(f.calls).toHaveLength(pages);
+      for (const { url } of f.calls) {
+        const params = new URL(url).searchParams;
+        expect(params.getAll("session_id")).toEqual([sessionId]);
+        expect(params.get("memory_type")).toBe("semantic");
+      }
+    } finally {
+      client.close();
+    }
+  });
+
+  it("forwards a session without a type filter on the shared transport", async () => {
+    const f = mockFetch();
+    f.respondWith(200, { items: [], next_cursor: null });
+    const client = new MemoriaClient(buildApiConfig({ backend: "embedded" }));
+    try {
+      const result = await client.listMemories({ userId: "u", limit: 5, sessionId: "s1" });
+      expect(f.calls).toHaveLength(1);
+      const params = new URL(f.calls[0].url).searchParams;
+      expect(params.get("session_id")).toBe("s1");
+      expect(params.has("memory_type")).toBe(false);
+      expect(result.partial).toBe(false);
+      expect(result.limitations).toBeUndefined();
     } finally {
       client.close();
     }

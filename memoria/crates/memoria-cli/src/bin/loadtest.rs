@@ -6,13 +6,23 @@
 //! Or via Makefile:
 //!   make dev-bench
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use reqwest::Client;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum Scenario {
+    Session,
+    Git,
+    Maintenance,
+    Burst,
+    Realistic,
+    All,
+}
 
 #[derive(Parser)]
 #[command(name = "memoria-loadtest", about = "Load-test the Memoria API server")]
@@ -27,9 +37,9 @@ struct Args {
     /// Concurrent users
     #[arg(long, default_value = "10")]
     users: usize,
-    /// Scenario: session, git, maintenance, burst, realistic, all
-    #[arg(long, default_value = "all")]
-    scenario: String,
+    /// Scenario to run
+    #[arg(long, value_enum, default_value_t = Scenario::All)]
+    scenario: Scenario,
     /// Skip preflight checks
     #[arg(long)]
     skip_preflight: bool,
@@ -939,9 +949,7 @@ async fn run(args: &Args) -> anyhow::Result<()> {
         anyhow::bail!("preflight failed");
     }
 
-    let s = args.scenario.as_str();
-
-    if s == "session" || s == "all" {
+    if matches!(args.scenario, Scenario::Session | Scenario::All) {
         let ids: Vec<String> = (0..n).map(|i| format!("lt-sess-{i}")).collect();
         run_scenario(
             "session (MCP agent conversation)",
@@ -955,7 +963,7 @@ async fn run(args: &Args) -> anyhow::Result<()> {
         .await;
     }
 
-    if s == "git" || s == "all" {
+    if matches!(args.scenario, Scenario::Git | Scenario::All) {
         let git_n = (n / 3).max(1);
         let ids: Vec<String> = (0..git_n).map(|i| format!("lt-git-{i}")).collect();
         run_scenario(
@@ -970,7 +978,7 @@ async fn run(args: &Args) -> anyhow::Result<()> {
         .await;
     }
 
-    if s == "maintenance" || s == "all" {
+    if matches!(args.scenario, Scenario::Maintenance | Scenario::All) {
         let maint_n = (n / 5).max(1);
         let ids: Vec<String> = (0..maint_n).map(|i| format!("lt-maint-{i}")).collect();
         run_scenario(
@@ -985,7 +993,7 @@ async fn run(args: &Args) -> anyhow::Result<()> {
         .await;
     }
 
-    if s == "burst" || s == "all" {
+    if matches!(args.scenario, Scenario::Burst | Scenario::All) {
         let ids: Vec<String> = (0..n).map(|i| format!("lt-burst-{i}")).collect();
         run_scenario(
             "burst (concurrent spike)",
@@ -999,7 +1007,7 @@ async fn run(args: &Args) -> anyhow::Result<()> {
         .await;
     }
 
-    if s == "realistic" || s == "all" {
+    if matches!(args.scenario, Scenario::Realistic | Scenario::All) {
         let ids: Vec<String> = (0..n).map(|i| format!("lt-real-{i}")).collect();
         let rps = args.rps;
         run_scenario(
@@ -1015,4 +1023,30 @@ async fn run(args: &Args) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unknown_scenario_before_preflight() {
+        for invalid in ["sessoin", "", "session,git"] {
+            let Err(err) = Args::try_parse_from(["loadtest", "--scenario", invalid]) else {
+                panic!("accepted invalid scenario {invalid:?}");
+            };
+            assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+            assert_eq!(err.exit_code(), 2);
+        }
+    }
+
+    #[test]
+    fn accepts_supported_scenarios_and_defaults_to_all() {
+        for name in ["session", "git", "maintenance", "burst", "realistic", "all"] {
+            Args::try_parse_from(["loadtest", "--scenario", name]).unwrap();
+        }
+        let default = Args::try_parse_from(["loadtest"]).unwrap();
+        let all = Args::try_parse_from(["loadtest", "--scenario", "all"]).unwrap();
+        assert_eq!(default.scenario, all.scenario);
+    }
 }

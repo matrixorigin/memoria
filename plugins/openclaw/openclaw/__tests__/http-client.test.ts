@@ -250,10 +250,31 @@ describe("Group 3: Cloud API Communication", () => {
       "3.36b %s accepts every documented list envelope",
       async (tool) => {
         const item = { memory_id: "m1", content: "remember this" };
-        for (const response of [[item], { results: [item] }, { items: [item] }]) {
+        for (const response of [
+          [item], { results: [item] }, { items: [item] },
+          { results: [item], success: true, error: null }, { items: [item], error: "" },
+        ]) {
           fetchMock.respondWith(200, response);
           const result = await transport.callTool(tool, { query: "q" }) as any;
           expect(JSON.parse(result.content[0].text)).toEqual([item]);
+        }
+      },
+    );
+
+    it.each(["memory_retrieve", "memory_search"])(
+      "%s rejects an explicitly failed lookup even when it includes a candidate",
+      async (tool) => {
+        const item = { memory_id: "stale", content: "old result" };
+        for (const response of [
+          { results: [item], success: false },
+          { items: [item], error: "upstream failed" },
+          { results: [], success: false, error: "unavailable" },
+        ]) {
+          fetchMock.respondWith(200, response);
+          const before = fetchMock.calls.length;
+          await expect(transport.callTool(tool, { query: "q" }))
+            .rejects.toThrow(/^Invalid Memoria API memory list response: server reported failure$/);
+          expect(fetchMock.calls).toHaveLength(before + 1);
         }
       },
     );
@@ -407,6 +428,24 @@ describe("purge response validation", () => {
       expect(fetchMock.calls).toHaveLength(1);
     },
   );
+
+  it.each([
+    { purged: 1, success: false },
+    { purged: 0, success: false },
+    { purged: 1, error: "denied" },
+  ])("rejects an explicit failure despite a valid count %j without replay", async (body) => {
+    fetchMock.respondWith(200, body);
+    await expect(transport.callTool("memory_purge", { memory_id: "m1" }))
+      .rejects.toThrow(/invalid purge response/i);
+    expect(fetchMock.calls).toHaveLength(1);
+  });
+
+  it("accepts a valid count with non-failing metadata", async () => {
+    fetchMock.respondWith(200, { purged: 1, success: true, error: null, warning: "snapshot unavailable" });
+    const result = await transport.callTool("memory_purge", { memory_id: "m1" }) as any;
+    expect(result.content[0].text).toBe("Purged 1 memory(ies).");
+    expect(fetchMock.calls).toHaveLength(1);
+  });
 
   it("preserves a legitimate zero result", async () => {
     fetchMock.respondWith(200, { purged: 0 });

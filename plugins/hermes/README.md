@@ -270,6 +270,9 @@ Explicit tool arguments/results are bounded too.
 Search results exceeding the 30,000-character tool budget are bounded per hit,
 retaining each ID and a marked content excerpt when needed, so an oversized
 leading record cannot hide later matches. Within-budget responses keep full records.
+If a multi-hit response exceeds the 1 MiB HTTP limit before formatting, search and
+automatic recall request just the top hit once more. The search tool marks this
+reduced result with `truncated: true`. The same HTTP limit applies to that one hit.
 Hermes performs its provider
 egress secret redaction before invoking the plugin. Auto capture strips this
 provider's recalled-context wrapper and skips compaction summary messages. It
@@ -285,7 +288,10 @@ the plugin cannot change the host wrapper and does not promise injection immunit
 
 When the completed turn includes successful `memoria_store`, `memoria_update` or
 `memoria_forget` results for the current subject, capture forwards their memory
-IDs as `exclude_memory_ids` to `POST /v1/observe/deduplicated`. The forget
+IDs as `exclude_memory_ids` to `POST /v1/observe/deduplicated`. An update receipt
+includes the corrected record's `memory_id` and the superseded record's
+`previous_memory_id`. Both are excluded for this turn, even if the original
+record was saved in an earlier conversation. The forget
 receipt keeps `deleted` and includes `subject_id` so a deletion request mentioning
 the old fact can exclude it while other new facts remain eligible for capture.
 Tool output text is not uploaded. The server

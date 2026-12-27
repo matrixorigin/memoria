@@ -86,3 +86,39 @@ async def test_async_profile_distinguishes_missing_from_empty(httpx_mock: HTTPXM
         with pytest.raises(MemoriaResponseError):
             await client.profile.me()
         assert (await client.profile.me()).profile == ""
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("failure", [
+    {"success": False},
+    {"error": "profile lookup failed"},
+    {"success": True, "error": {"message": "profile lookup failed"}},
+])
+async def test_profile_rejects_contradictory_failure_receipt(
+    httpx_mock: HTTPXMock, use_async: bool, failure: dict
+) -> None:
+    httpx_mock.add_response(json={**PROFILE_STUB, **failure})
+    with pytest.raises(MemoriaResponseError):
+        if use_async:
+            async with AsyncMemoriaClient(BASE_URL, API_KEY, max_retries=0) as client:
+                await client.profile.me()
+        else:
+            with MemoriaClient(BASE_URL, API_KEY, max_retries=0) as client:
+                client.profile.me()
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("metadata", [{}, {"success": True}, {"error": None}, {"error": ""}])
+async def test_profile_accepts_empty_text_and_non_failure_metadata(
+    httpx_mock: HTTPXMock, use_async: bool, metadata: dict
+) -> None:
+    httpx_mock.add_response(json={**PROFILE_STUB, "profile": "", **metadata})
+    if use_async:
+        async with AsyncMemoriaClient(BASE_URL, API_KEY, max_retries=0) as client:
+            result = await client.profile.me()
+    else:
+        with MemoriaClient(BASE_URL, API_KEY, max_retries=0) as client:
+            result = client.profile.me()
+    assert result.user_id == PROFILE_STUB["user_id"]
+    assert result.profile == ""
+    assert result.stats == PROFILE_STUB["stats"]

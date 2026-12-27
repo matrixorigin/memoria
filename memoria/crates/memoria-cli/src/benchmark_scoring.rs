@@ -58,7 +58,15 @@ fn score_contents(assertion: &MemoryAssertion, returned: &[String]) -> (f64, f64
 }
 
 pub fn score_scenario(scenario: &Scenario, exec: &ScenarioExecution) -> ScenarioResult {
-    let source_family = scenario_source_family("", scenario);
+    score_scenario_for_dataset("", scenario, exec)
+}
+
+fn score_scenario_for_dataset(
+    dataset_id: &str,
+    scenario: &Scenario,
+    exec: &ScenarioExecution,
+) -> ScenarioResult {
+    let source_family = scenario_source_family(dataset_id, scenario);
     let question_type = scenario_question_type(scenario);
     let official = official_category(source_family.as_deref(), question_type.as_deref());
     if exec.error.is_some() {
@@ -96,7 +104,9 @@ pub fn score_scenario(scenario: &Scenario, exec: &ScenarioExecution) -> Scenario
             Some(result) if result.error.is_some() => (0.0, 0.0, 0.0, false),
             _ => score_contents(
                 assertion,
-                result.map(|r| r.returned_contents.as_slice()).unwrap_or(&[]),
+                result
+                    .map(|r| r.returned_contents.as_slice())
+                    .unwrap_or(&[]),
             ),
         };
         precisions.push(p);
@@ -177,7 +187,7 @@ pub fn score_dataset(
             error: Some("no execution".into()),
         };
         let exec = executions.get(&scenario.scenario_id).unwrap_or(&empty);
-        let result = score_scenario(scenario, exec);
+        let result = score_scenario_for_dataset(&dataset.dataset_id, scenario, exec);
         by_diff
             .entry(scenario.difficulty.clone())
             .or_default()
@@ -265,5 +275,123 @@ pub fn score_dataset(
         by_longmemeval_category: category_breakdown(&by_lme_category, &lme_labels),
         by_beam_ability: category_breakdown(&by_beam_ability, &beam_labels),
         results,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::benchmark_schema::AssertionResult;
+    use super::*;
+    use serde_json::json;
+
+    fn dataset(id: &str, question_type: &str, fields: serde_json::Value) -> ScenarioDataset {
+        let mut scenario = json!({
+            "scenario_id": "sample",
+            "title": "sample",
+            "difficulty": "L1",
+            "horizon": "short",
+            "tags": [],
+            "question_type": question_type,
+            "seed_memories": [{"content": "memory"}],
+            "assertions": [{"query": "q", "expected_contents": ["memory"]}]
+        });
+        scenario
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        serde_json::from_value(json!({
+            "dataset_id": id, "version": "1", "scenarios": [scenario]
+        }))
+        .unwrap()
+    }
+
+    fn executions() -> HashMap<String, ScenarioExecution> {
+        HashMap::from([(
+            "sample".into(),
+            ScenarioExecution {
+                _scenario_id: "sample".into(),
+                step_results: vec![],
+                assertion_results: vec![AssertionResult {
+                    query: "q".into(),
+                    returned_contents: vec!["memory".into()],
+                    error: None,
+                }],
+                error: None,
+            },
+        )])
+    }
+
+    #[test]
+    fn dataset_report_infers_beam_family_and_ability() {
+        let data = dataset("BEAM-100k", "event-ordering", json!({}));
+        let report = score_dataset(&data, &executions());
+        assert_eq!(report.results[0].source_family.as_deref(), Some("beam"));
+        assert_eq!(
+            report.results[0].official_category.as_deref(),
+            Some("event_ordering")
+        );
+        assert_eq!(report.by_source_family["beam"].scenario_count, 1);
+        assert_eq!(
+            report.by_beam_ability["event_ordering"].score,
+            report.overall_score
+        );
+    }
+
+    #[test]
+    fn dataset_report_infers_longmemeval_family_and_category() {
+        let data = dataset("custom-LongMemEval-oracle", "knowledge_update", json!({}));
+        let report = score_dataset(&data, &executions());
+        assert_eq!(
+            report.results[0].source_family.as_deref(),
+            Some("longmemeval")
+        );
+        assert_eq!(
+            report.by_longmemeval_category["knowledge-update"].scenario_count,
+            1
+        );
+        assert_eq!(
+            report.by_longmemeval_category["knowledge-update"].label,
+            "Knowledge Update"
+        );
+    }
+
+    #[test]
+    fn missing_execution_retains_inferred_classification_without_credit() {
+        let data = dataset("BEAM-100k", "event_ordering", json!({}));
+        let report = score_dataset(&data, &HashMap::new());
+        assert_eq!(report.by_beam_ability["event_ordering"].scenario_count, 1);
+        assert_eq!(report.by_beam_ability["event_ordering"].score, 0.0);
+        assert_eq!(report.overall_score, 0.0);
+    }
+
+    #[test]
+    fn scenario_family_metadata_and_domain_take_precedence() {
+        for fields in [
+            json!({"source_family": "longmem"}),
+            json!({"metadata": {"source_family": "longmemeval"}}),
+            json!({"domain": "longmem"}),
+        ] {
+            let data = dataset("BEAM-100k", "knowledge_update", fields);
+            let report = score_dataset(&data, &executions());
+            assert_eq!(
+                report.results[0].source_family.as_deref(),
+                Some("longmemeval")
+            );
+            assert_eq!(
+                report.by_longmemeval_category["knowledge-update"].scenario_count,
+                1
+            );
+            assert!(report.by_beam_ability.is_empty());
+        }
+    }
+
+    #[test]
+    fn unknown_dataset_keeps_unclassified_scenarios_unclassified() {
+        let data = dataset("custom", "event_ordering", json!({}));
+        let report = score_dataset(&data, &executions());
+        assert!(report.results[0].source_family.is_none());
+        assert!(report.by_source_family.is_empty());
+        assert!(report.by_beam_ability.is_empty());
+        assert_eq!(report.overall_score, 100.0);
     }
 }

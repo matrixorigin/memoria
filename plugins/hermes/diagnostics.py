@@ -17,8 +17,14 @@ def main(argv=None):
     actions.add_argument("--after", metavar="EVENT_ID", help="Continue after a previous page's ID")
     parser.add_argument("--acknowledge-duplicate-risk", action="store_true")
     args = parser.parse_args(argv)
+    if args.retry == "":
+        parser.error("--retry requires a non-empty event ID")
+    if args.discard == "":
+        parser.error("--discard requires a non-empty event ID")
     path = args.home.resolve() / "plugin-data" / "memoria" / "outbox.sqlite3"
     if not path.exists():
+        if args.retry is not None or args.discard is not None or args.after is not None:
+            parser.error("Outbox is not initialized; cannot resolve event ID")
         print(json.dumps({"status": "not_initialized", "queue": {}}))
         return
     mode = "rw" if args.retry or args.discard else "ro"

@@ -513,6 +513,14 @@ if [[ "${MEMORIA_EMBEDDING_PROVIDER}" != "local" && -z "${MEMORIA_EMBEDDING_DIM}
   [[ -n "${MEMORIA_EMBEDDING_DIM}" ]] || fail "MEMORIA_EMBEDDING_DIM is required for model ${MEMORIA_EMBEDDING_MODEL}"
   log "Auto-selected embedding dimension ${MEMORIA_EMBEDDING_DIM} for ${MEMORIA_EMBEDDING_MODEL}"
 fi
+# Check the complete value before plugins install/enable can change the configuration.
+if [[ -n "${MEMORIA_EMBEDDING_DIM}" ]] && ! node -e '
+  const raw = process.argv[1].trim();
+  const dim = Number(raw);
+  process.exitCode = /^\+?[0-9]+$/.test(raw) && Number.isSafeInteger(dim) && dim > 0 ? 0 : 1;
+' -- "${MEMORIA_EMBEDDING_DIM}"; then
+  fail "MEMORIA_EMBEDDING_DIM must be a positive integer"
+fi
 if [[ "${MEMORIA_EMBEDDING_PROVIDER}" == "local" ]]; then
   if binary_lacks_local_embedding_support "${MEMORIA_EXECUTABLE_VALUE}"; then
     fail "MEMORIA_EMBEDDING_PROVIDER=local requires a memoria binary built with local-embedding support. Resolved ${MEMORIA_EXECUTABLE_VALUE}, but that binary was built without the feature. Use a remote embedding provider or install/rebuild a local-embedding-enabled memoria binary."
@@ -675,7 +683,7 @@ for (const [key, value] of Object.entries(optionalFields)) {
   }
 }
 if (process.env.MEMORIA_EMBEDDING_DIM) {
-  pluginEntry.config.embeddingDim = Number.parseInt(process.env.MEMORIA_EMBEDDING_DIM, 10);
+  pluginEntry.config.embeddingDim = Number(process.env.MEMORIA_EMBEDDING_DIM);
 }
 
 pluginEntry.hooks = pluginEntry.hooks && typeof pluginEntry.hooks === "object" && !Array.isArray(pluginEntry.hooks)

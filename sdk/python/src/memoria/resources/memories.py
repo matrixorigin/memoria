@@ -75,6 +75,24 @@ def _parse_memory_list(data: Any, expected_count: int) -> builtins.list[Memory]:
     return [Memory.from_dict(m) for m in data]
 
 
+def _validate_feedback_receipt(data: object, memory_id: str, signal: str) -> None:
+    # Older servers can return no body or only a feedback_id. When present,
+    # the echoed fields must describe this write. Never replay it on mismatch.
+    if data is None:
+        return
+    if not isinstance(data, dict):
+        raise MemoriaResponseError("Invalid feedback response: expected an object")
+    if data.get("success") is False or data.get("error"):
+        raise MemoriaResponseError("Invalid feedback response: explicit failure")
+    feedback_id = data.get("feedback_id")
+    if not isinstance(feedback_id, str) or not feedback_id.strip():
+        raise MemoriaResponseError("Invalid feedback response: expected a non-blank feedback_id")
+    if "memory_id" in data and data["memory_id"] != memory_id:
+        raise MemoriaResponseError("Invalid feedback response: memory_id mismatch")
+    if "signal" in data and data["signal"] != signal:
+        raise MemoriaResponseError("Invalid feedback response: signal mismatch")
+
+
 def _memory_path(memory_id: str, suffix: str = "") -> str:
     # IDs are literal selectors, not query strings, fragments, or navigation.
     # Match the branch/snapshot boundary, including httpx dot normalization.
@@ -82,6 +100,13 @@ def _memory_path(memory_id: str, suffix: str = "") -> str:
     if memory_id in {".", ".."}:
         encoded = "%2E" * len(memory_id)
     return f"/v1/memories/{encoded}{suffix}"
+
+
+def _parse_memory_page(data: Any, cursor: str | None) -> MemoryPage:
+    page = MemoryPage.from_dict(data)
+    if cursor is not None and page.next_cursor == cursor:
+        raise MemoriaResponseError("Invalid memory page: next_cursor repeats the request cursor")
+    return page
 
 
 def _list_params(limit: int, cursor: str | None, **filters: str | None) -> dict[str, Any]:
@@ -660,7 +685,7 @@ class MemoriesResource:
             branch=branch,
         )
         data = self._client._request("GET", "/v1/memories", params=params)
-        return MemoryPage.from_dict(data)
+        return _parse_memory_page(data, cursor)
 
     def query(
         self,
@@ -700,7 +725,7 @@ class MemoriesResource:
         data = self._client._request(
             "POST", "/v1/memories/query", json=body, idempotent=True
         )
-        return MemoryPage.from_dict(data)
+        return _parse_memory_page(data, cursor)
 
     def correct(
         self,
@@ -795,7 +820,8 @@ class MemoriesResource:
         context: str | None = None,
     ) -> None:
         body = _strip_none({"signal": signal, "context": context})
-        self._client._request("POST", _memory_path(id, "/feedback"), json=body)
+        data = self._client._request("POST", _memory_path(id, "/feedback"), json=body)
+        _validate_feedback_receipt(data, id, signal)
 
 
 class AsyncMemoriesResource:
@@ -989,7 +1015,7 @@ class AsyncMemoriesResource:
             branch=branch,
         )
         data = await self._client._arequest("GET", "/v1/memories", params=params)
-        return MemoryPage.from_dict(data)
+        return _parse_memory_page(data, cursor)
 
     async def query(
         self,
@@ -1029,7 +1055,7 @@ class AsyncMemoriesResource:
         data = await self._client._arequest(
             "POST", "/v1/memories/query", json=body, idempotent=True
         )
-        return MemoryPage.from_dict(data)
+        return _parse_memory_page(data, cursor)
 
     async def correct(
         self,
@@ -1125,4 +1151,5 @@ class AsyncMemoriesResource:
         context: str | None = None,
     ) -> None:
         body = _strip_none({"signal": signal, "context": context})
-        await self._client._arequest("POST", _memory_path(id, "/feedback"), json=body)
+        data = await self._client._arequest("POST", _memory_path(id, "/feedback"), json=body)
+        _validate_feedback_receipt(data, id, signal)

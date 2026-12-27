@@ -61,6 +61,13 @@ def _observe_path(payload: dict) -> str:
     return "/v1/observe"
 
 
+def _reports_failure(receipt: dict) -> bool:
+    # Ordinary memory receipts omit success. An explicit failure overrides any returned IDs.
+    return (
+        receipt.get("success") is False or receipt.get("ok") is False or bool(receipt.get("error"))
+    )
+
+
 def _write_response(content):
     """Decode JSON or a complete compact receipt in the tested host's preview.
 
@@ -80,6 +87,10 @@ def _write_response(content):
 
 def _turn_saved_ids(messages, subject):
     """Collect this turn's confirmed writes and deletions for capture exclusions."""
+
+    def valid_id(value):
+        return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", value)
+
     turn = []
     for message in messages or []:
         if not isinstance(message, dict):
@@ -87,7 +98,7 @@ def _turn_saved_ids(messages, subject):
         if message.get("role") == "user":
             turn = []
         turn.append(message)
-    receipt_fields, saved = {}, []
+    receipt_tools, saved = {}, []
     for message in turn:
         if message.get("role") == "assistant":
             calls = message.get("tool_calls")
@@ -102,14 +113,12 @@ def _turn_saved_ids(messages, subject):
                 }:
                     call_id = call.get("id")
                     if isinstance(call_id, str):
-                        receipt_fields[call_id] = (
-                            "deleted" if function["name"] == "memoria_forget" else "memory_id"
-                        )
+                        receipt_tools[call_id] = function["name"]
         call_id = message.get("tool_call_id")
         if (
             message.get("role") != "tool"
             or not isinstance(call_id, str)
-            or call_id not in receipt_fields
+            or call_id not in receipt_tools
         ):
             continue
         try:
@@ -121,12 +130,15 @@ def _turn_saved_ids(messages, subject):
         result = response.get("result")
         if not isinstance(result, dict) or result.get("subject_id") != subject:
             continue
-        memory_id = result.get(receipt_fields[call_id])
-        if (
-            isinstance(memory_id, str)
-            and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", memory_id)
-            and memory_id not in saved
-        ):
+        tool = receipt_tools[call_id]
+        memory_id = result.get("deleted" if tool == "memoria_forget" else "memory_id")
+        if not valid_id(memory_id):
+            continue
+        if tool == "memoria_update":
+            previous = result.get("previous_memory_id")
+            if valid_id(previous) and previous not in saved:
+                saved.append(previous)
+        if memory_id not in saved:
             saved.append(memory_id)
     return saved
 
@@ -171,13 +183,13 @@ def _context(rows: list, budget: int) -> tuple[str, int]:
     return (excerpt, 1) if excerpt else ("", 0)
 
 
-def _search_json(rows: list) -> str:
+def _search_json(rows: list, *, fewer_hits: bool = False) -> str:
     """Bound search hits independently so one large record cannot hide later IDs."""
 
     def encode(value, **extra):
         return json.dumps({"success": True, "result": value, **extra}, ensure_ascii=False)
 
-    encoded = encode(rows)
+    encoded = encode(rows, truncated=True) if fewer_hits else encode(rows)
     if len(encoded) <= 30000:
         return encoded
     # Reserve an equal serialized share for every hit, including JSON separators.
@@ -340,8 +352,11 @@ class MemoriaMemoryProvider(MemoryProvider):
             self._ready = True
             cleanup.pop_all()
 
-    def _invalidate_cache(self):
+    def _invalidate_cache(self, *, new_session_id=None):
         with self._lock:
+            if new_session_id is not None:
+                self._session = new_session_id
+                self._last_recall = None
             self._generation += 1
             self._cache.clear()
 
@@ -369,18 +384,31 @@ class MemoriaMemoryProvider(MemoryProvider):
         }
 
     def _search(self, query, top_k, session_id="", *, timeout=None):
-        rows = self._read.request(
-            "POST",
-            "/v1/memories/retrieve",
-            timeout=timeout,
-            json={"query": query, "top_k": top_k, **self._scope(session_id)},
-        )
+        scope = self._scope(session_id)
+
+        def retrieve(limit):
+            return self._read.request(
+                "POST",
+                "/v1/memories/retrieve",
+                timeout=timeout,
+                json={"query": query, "top_k": limit, **scope},
+            )
+
+        fewer_hits = False
+        try:
+            rows = retrieve(top_k)
+        except APIError as exc:
+            # The HTTP cap applies before tool or context formatting can trim the hits.
+            if exc.code != "response_too_large" or top_k == 1:
+                raise
+            rows = retrieve(1)
+            fewer_hits = True
         if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
             raise APIError("invalid_response")
         # Check returned subjects too: fail closed on an outdated/misconfigured backend.
         if any(r.get("subject_id") != self._subject for r in rows):
             raise APIError("subject_scope_mismatch")
-        return rows
+        return rows, fewer_hits
 
     def _cache_key(self, query, session_id):
         return (self._subject, self._cfg.branch, session_id or self._session, query)
@@ -389,22 +417,25 @@ class MemoriaMemoryProvider(MemoryProvider):
         self._last_recall = None
         if (
             not self._ready
-            or self._stop.is_set()
             or not self._local
             or not self._cfg.auto_recall
             or is_trivial_prompt(query)
         ):
             return ""
-        cache_key = self._cache_key(query, session_id)
         try:
             with self._lock:
+                if self._stop.is_set():
+                    return ""
                 generation = self._generation
+                # Pin the request and its cache entry to the same session and generation.
+                cache_key = self._cache_key(query, session_id)
+                session_id = cache_key[2]
                 cached = self._cache.get(cache_key)
             if cached and time.monotonic() - cached[0] < 30:
                 rows = cached[1]
             else:
                 # MemoryManager executes this on its bounded external-provider thread.
-                rows = self._search(
+                rows, _ = self._search(
                     query, self._cfg.top_k, session_id, timeout=self._cfg.recall_timeout
                 )
                 with self._lock:
@@ -428,23 +459,22 @@ class MemoriaMemoryProvider(MemoryProvider):
     def queue_prefetch(self, query: str, *, session_id=""):
         if (
             not self._ready
-            or self._stop.is_set()
             or not self._local
             or not self._cfg.auto_recall
             or is_trivial_prompt(query)
         ):
             return
-        cache_key = self._cache_key(query, session_id)
         with self._lock:
+            cache_key = self._cache_key(query, session_id)
             # Bound concurrent jobs and pin identity/session before starting the worker.
-            if cache_key in self._warming or len(self._warming) >= 2:
+            if self._stop.is_set() or cache_key in self._warming or len(self._warming) >= 2:
                 return
             self._warming.add(cache_key)
             generation = self._generation
 
         def warm():
             try:
-                rows = self._search(
+                rows, _ = self._search(
                     query, self._cfg.top_k, cache_key[2], timeout=self._cfg.recall_timeout
                 )
                 with self._lock:
@@ -467,9 +497,7 @@ class MemoriaMemoryProvider(MemoryProvider):
         return self._last_recall
 
     def on_session_switch(self, new_session_id: str, **kwargs):
-        self._session = new_session_id
-        self._last_recall = None
-        self._invalidate_cache()
+        self._invalidate_cache(new_session_id=new_session_id)
 
     def sync_turn(
         self, user_content, assistant_content, *, session_id="", messages=None, turn_author=None
@@ -551,9 +579,14 @@ class MemoriaMemoryProvider(MemoryProvider):
                     path = _observe_path(payload)
                     result = self._writer.request("POST", path, json=payload)
                     # Marking the event done clears its only recoverable payload.
-                    memories = result.get("memories") if isinstance(result, dict) else None
+                    memories = (
+                        result.get("memories")
+                        if isinstance(result, dict) and not _reports_failure(result)
+                        else None
+                    )
                     if not isinstance(memories, list) or any(
                         not isinstance(item, dict)
+                        or _reports_failure(item)
                         or not isinstance(item.get("memory_id"), str)
                         or not item["memory_id"].strip()
                         for item in memories
@@ -619,9 +652,10 @@ class MemoriaMemoryProvider(MemoryProvider):
                 raise ValueError("external_write_paused_by_context_or_memory_write_approval")
             scope = self._scope(kwargs.get("session_id", ""))
             if tool_name == "memoria_search":
-                result = self._search(
+                rows, fewer_hits = self._search(
                     args["query"], args.get("top_k", self._cfg.top_k), scope["session_id"]
                 )
+                return _search_json(rows, fewer_hits=fewer_hits)
             elif tool_name == "memoria_profile":
                 # Listing profile records lets us verify subjects, unlike a plain aggregate string.
                 params = {
@@ -682,24 +716,36 @@ class MemoriaMemoryProvider(MemoryProvider):
                     result = self._read.request(
                         "POST", path + "/feedback", json={"signal": args["signal"]}
                     )
+                    # Older receipts contain only the ID. Check echoed fields when present.
+                    if (
+                        not isinstance(result, dict)
+                        or _reports_failure(result)
+                        or not isinstance(result.get("feedback_id"), str)
+                        or not result["feedback_id"].strip()
+                        or result.get("memory_id", memory_id) != memory_id
+                        or result.get("signal", args["signal"]) != args["signal"]
+                    ):
+                        raise APIError("invalid_mutation_response", uncertain=True)
             if tool_name in {"memoria_store", "memoria_update"} and (
                 not isinstance(result, dict)
                 or not isinstance(result.get("memory_id"), str)
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", result["memory_id"])
                 or result.get("subject_id") != self._subject
+                or _reports_failure(result)
             ):
                 raise APIError("invalid_mutation_response", uncertain=True)
             if write:
                 self._invalidate_cache()
             if tool_name == "memoria_profile":
                 return _profile_json(result, request_cursor=args.get("cursor"))
-            if tool_name == "memoria_search":
-                return _search_json(result)
             if tool_name in {"memoria_store", "memoria_update"}:
                 # Always return a bounded receipt, below the tested host's
                 # 1,500-char preview as well as its 8,000-char per-result floor.
                 # Do not echo content/metadata that could hide the successful ID.
                 receipt = {"memory_id": result["memory_id"], "subject_id": self._subject}
+                if tool_name == "memoria_update":
+                    # Capture also needs the verified ID superseded by this correction.
+                    receipt["previous_memory_id"] = memory_id
                 if result.get("memory_type") in TYPES:
                     receipt["memory_type"] = result["memory_type"]
                 return json.dumps({"success": True, "result": receipt}, ensure_ascii=False)
@@ -729,6 +775,9 @@ class MemoriaMemoryProvider(MemoryProvider):
         if not self._ready:
             return
         self._stop.set()
+        # In-flight reads can outlive shutdown. Retire their cache generation before draining.
+        self._invalidate_cache()
+        self._last_recall = None
         self._wake.set()
         if self._worker:
             self._worker.join(timeout=2)
@@ -767,12 +816,18 @@ class MemoriaMemoryProvider(MemoryProvider):
                 if value not in {"true", "false", "yes", "no", "on", "off", "1", "0"}:
                     raise ValueError(f"{key} must be true or false")
                 overrides[key] = value in {"true", "yes", "on", "1"}
+        # Keep readable settings during repair. Resetting the entire profile on
+        # one invalid field can redirect writes to the default API and branch.
+        current = {}
         invalid = False
         try:
-            current = Config.load(home)
-        except (ValueError, TypeError, AttributeError):
-            current, invalid = Config(), True
-        cfg = Config.from_values({**asdict(current), **overrides})
+            values = Config.read_values(home)
+            if isinstance(values, dict):
+                current = values
+            Config.from_values(values)
+        except ValueError:
+            invalid = True
+        cfg = Config.from_values({**current, **overrides})
         if invalid:
             path = home / "memoria.json"
             backup = home / ("memoria.json.invalid-" + uuid.uuid4().hex)

@@ -25,9 +25,10 @@ async function serveSnapshots(total: number, mode = "normal") {
       response.end(JSON.stringify({ branches: [{ name: "main", active: true }] }));
       return;
     }
-    const offset = Number(url.searchParams.get("offset") ?? 0);
+    const requested = Number(url.searchParams.get("offset") ?? 0);
+    const offset = mode === "shifted-page" && requested > 0 ? requested + 1 : requested;
     const limit = Number(url.searchParams.get("limit") ?? 20);
-    offsets.push(offset);
+    offsets.push(requested);
     countResolution.push(url.searchParams.get("resolve_memory_counts"));
     if (mode === "fail-later" && offset > 0) {
       response.writeHead(503);
@@ -82,6 +83,20 @@ describe("snapshot discovery pagination (real HTTP)", () => {
       expect(stats.snapshotCount).toBeNull();
       expect(stats.limitations?.join(" ")).toMatch(/Snapshot statistics unavailable/);
       expect(fixture.offsets).toEqual([0, 0]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("rejects a gap between pages and leaves the snapshot count unavailable", async () => {
+    const fixture = await serveSnapshots(22, "shifted-page");
+    const client = new MemoriaClient(buildApiConfig({ apiUrl: fixture.apiUrl }));
+    try {
+      await expect(client.listSnapshots("u")).rejects.toThrow(/offset/i);
+      const stats = await client.stats("u");
+      expect(stats.snapshotCount).toBeNull();
+      expect(stats.limitations?.join(" ")).toMatch(/Snapshot statistics unavailable/);
+      expect(fixture.offsets).toEqual([0, 20, 0, 20]);
     } finally {
       client.close();
     }

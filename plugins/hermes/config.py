@@ -23,16 +23,19 @@ class Config:
 
     @classmethod
     def load(cls, home: Path) -> "Config":
+        return cls.from_values(cls.read_values(home))
+
+    @staticmethod
+    def read_values(home: Path) -> object:
         path = home / "memoria.json"
         if not path.exists():
-            return cls()
+            return {}
         import json
 
-        values = json.loads(path.read_text(encoding="utf-8"))
-        return cls.from_values(values)
+        return json.loads(path.read_text(encoding="utf-8"))
 
     @classmethod
-    def from_values(cls, values: dict) -> "Config":
+    def from_values(cls, values: object) -> "Config":
         if not isinstance(values, dict):
             raise ValueError("memoria.json must contain an object")  # noqa: TRY004
         unknown = set(values) - set(asdict(cls()))
@@ -60,8 +63,8 @@ class Config:
             raise ValueError("api_url must have a valid port")
         if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("Use HTTPS for remote Memoria deployments")
-        if not isinstance(cfg.branch, str) or not cfg.branch.strip():
-            raise ValueError("branch must be non-empty")
+        if not isinstance(cfg.branch, str) or not cfg.branch or cfg.branch != cfg.branch.strip():
+            raise ValueError("branch must be non-empty and have no surrounding whitespace")
         for key in ("auto_recall", "auto_capture"):
             if type(getattr(cfg, key)) is not bool:
                 raise ValueError(f"{key} must be a JSON boolean")

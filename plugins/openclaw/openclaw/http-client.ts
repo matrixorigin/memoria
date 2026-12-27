@@ -129,13 +129,18 @@ export class MemoriaHttpTransport {
     if (args.session_id) body.session_id = args.session_id;
     if (args.trust_tier) body.trust_tier = args.trust_tier;
     const data = await this.post("/v1/memories", body);
+    return this.mutationReceipt(data, "store", args.content ?? "");
+  }
+
+  private mutationReceipt(data: unknown, operation: "store" | "correction", fallback: unknown) {
     const rec = this.asRecord(data);
-    const id = rec?.memory_id;
-    if (typeof id !== "string" || !id.trim()) {
-      throw new Error("Memoria API returned invalid store response: missing memory_id");
+    if (typeof rec?.memory_id !== "string" || !rec.memory_id.trim()) {
+      throw new Error(`Memoria API returned invalid ${operation} response: missing memory_id`);
     }
-    const content = rec?.content ?? args.content ?? "";
-    return { ...rec, memory_id: id, content };
+    if (rec.success === false || rec.error) {
+      throw new Error("Memoria API reported a failed memory mutation");
+    }
+    return { ...rec, memory_id: rec.memory_id, content: rec.content ?? fallback };
   }
 
   private async retrieve(args: Record<string, unknown>) {
@@ -168,6 +173,8 @@ export class MemoriaHttpTransport {
     const items: unknown[] = [];
     const typeFilter = typeof args.memory_type === "string"
       ? `&memory_type=${encodeURIComponent(args.memory_type)}` : "";
+    const sessionFilter = typeof args.session_id === "string" && args.session_id
+      ? `&session_id=${encodeURIComponent(args.session_id)}` : "";
     let cursor: string | null = null;
     const seenCursors = new Set<string>();
     for (let page = 0; page < this.maxListPages && items.length < limit; page++) {
@@ -175,7 +182,7 @@ export class MemoriaHttpTransport {
       const query = cursor
         ? `limit=${pageSize}&cursor=${encodeURIComponent(cursor)}`
         : `limit=${pageSize}`;
-      const data = await this.get(`/v1/memories?${query}${typeFilter}`);
+      const data = await this.get(`/v1/memories?${query}${typeFilter}${sessionFilter}`);
       const rec = this.asRecord(data);
       const pageItems = Array.isArray(rec?.items) ? rec!.items : Array.isArray(data) ? data : null;
       if (pageItems === null) {
@@ -228,11 +235,7 @@ export class MemoriaHttpTransport {
       };
       if (args.reason) body.reason = args.reason;
       const data = await this.put(this.memoryPath(args.memory_id, "/correct"), body);
-      const rec = this.asRecord(data);
-      if (typeof rec?.memory_id !== "string" || !rec.memory_id.trim()) {
-        throw new Error("Memoria API returned invalid correction response: missing memory_id");
-      }
-      return { ...rec, memory_id: rec.memory_id, content: rec.content ?? args.new_content };
+      return this.mutationReceipt(data, "correction", args.new_content);
     }
     // Correct by query
     const body: Record<string, unknown> = {
@@ -241,11 +244,7 @@ export class MemoriaHttpTransport {
     };
     if (args.reason) body.reason = args.reason;
     const data = await this.post("/v1/memories/correct", body);
-    const rec = this.asRecord(data);
-    if (typeof rec?.memory_id !== "string" || !rec.memory_id.trim()) {
-      throw new Error("Memoria API returned invalid correction response: missing memory_id");
-    }
-    return { ...rec, memory_id: rec.memory_id, content: rec.content ?? args.new_content };
+    return this.mutationReceipt(data, "correction", args.new_content);
   }
 
   private async purge(args: Record<string, unknown>) {
@@ -267,6 +266,9 @@ export class MemoriaHttpTransport {
     if (args.reason) body.reason = args.reason;
     const data = await this.post("/v1/memories/purge", body);
     const rec = this.asRecord(data);
+    if (rec?.success === false || rec?.error) {
+      throw new Error("Memoria API returned invalid purge response: server reported failure");
+    }
     const count = rec?.purged;
     if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
       throw new Error("Memoria API returned invalid purge response: missing or invalid purged count");
@@ -349,6 +351,9 @@ export class MemoriaHttpTransport {
       // invalid metadata must not turn a truncated scan into a complete list.
       if (rec.has_more !== undefined && typeof rec.has_more !== "boolean") {
         throw new Error("Memoria snapshot listing returned invalid has_more");
+      }
+      if (rec.offset !== undefined && rec.offset !== offset) {
+        throw new Error("Memoria snapshot listing returned an unexpected offset");
       }
       const items = rec.snapshots;
       snapshots.push(...items);
@@ -506,6 +511,9 @@ export class MemoriaHttpTransport {
     const rec = this.asRecord(data);
     if (Array.isArray(data)) {
       return this.formatMemoryItems(data);
+    }
+    if (rec?.success === false || rec?.error) {
+      throw new Error("Invalid Memoria API memory list response: server reported failure");
     }
     if (Array.isArray(rec?.results)) {
       return this.formatMemoryItems(rec.results);

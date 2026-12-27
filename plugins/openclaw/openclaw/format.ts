@@ -16,7 +16,17 @@ export function truncateText(text: string, maxChars = 160): string {
   if (text.length <= maxChars) {
     return text;
   }
-  return `${text.slice(0, Math.max(0, maxChars - 3))}...`;
+  const end = Math.max(0, maxChars - 3);
+  // Keep the existing UTF-16 budget, but clip only at a full grapheme boundary.
+  let boundary = 0;
+  for (const { index, segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+    const next = index + segment.length;
+    if (next > end) {
+      break;
+    }
+    boundary = next;
+  }
+  return `${text.slice(0, boundary)}...`;
 }
 
 function renderMemoryBadge(memory: MemoriaMemoryRecord): string {

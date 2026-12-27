@@ -294,11 +294,12 @@ BENCH_URL   ?= http://localhost:$${API_PORT:-8100}
 BENCH_TOKEN ?= $${MEMORIA_MASTER_KEY:-test-master-key-for-docker-compose}
 
 bench: check-env
-	@cd memoria && for ds in core-v1 core-v2 forget-v1 graph-entity-v1 graph-entity-v2 large-graph-v1 large-graph-v2; do \
+	@cd memoria || exit 1; failed=0; \
+	for ds in core-v1 core-v2 forget-v1 graph-entity-v1 graph-entity-v2 large-graph-v1 large-graph-v2; do \
 		echo ""; \
 		SQLX_OFFLINE=true cargo run -p memoria-cli -- benchmark \
-			--api-url "$(BENCH_URL)" --token "$(BENCH_TOKEN)" --dataset $$ds || true; \
-	done
+			--api-url "$(BENCH_URL)" --token "$(BENCH_TOKEN)" --dataset $$ds || { echo "Benchmark failed: $$ds" >&2; failed=1; }; \
+	done; exit $$failed
 
 dev-bench: check-env
 	@cd memoria && SQLX_OFFLINE=true cargo run -p memoria-cli --bin loadtest -- \

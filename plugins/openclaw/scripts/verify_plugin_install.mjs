@@ -114,8 +114,10 @@ const result = {
 
 if ((pluginConfig.backend ?? "embedded") === "embedded" && typeof pluginConfig.dbUrl === "string") {
   const dbUrl = new URL(pluginConfig.dbUrl);
+  // URL.hostname retains IPv6 brackets; Socket.connect expects the bare address.
+  const host = dbUrl.hostname.startsWith("[") ? dbUrl.hostname.slice(1, -1) : dbUrl.hostname;
   const dbReachable = await checkTcp(
-    dbUrl.hostname || "127.0.0.1",
+    host || "127.0.0.1",
     parsePort(dbUrl.protocol, dbUrl.port),
   );
 

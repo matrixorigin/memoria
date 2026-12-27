@@ -125,3 +125,28 @@ async def test_apply_preserves_valid_selections(
     else:
         sync_client.branches.apply("feature", **selection)
     assert json.loads(httpx_mock.get_request().content) == selection
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "failure",
+    [{"success": False}, {"ok": False}, {"error": {"reason": "rolled back"}}],
+    ids=["success-false", "ok-false", "error"],
+)
+async def test_apply_rejects_explicit_failure_receipt(
+    use_async: bool,
+    failure: dict[str, object],
+    sync_client: MemoriaClient,
+    async_client: AsyncMemoriaClient,
+    httpx_mock: HTTPXMock,
+) -> None:
+    receipt = {name: [] for name in _FIELDS}
+    receipt["applied_adds"] = ["memory-1"]
+    receipt.update(failure)
+    httpx_mock.add_response(method="POST", json=receipt)
+
+    with pytest.raises(MemoriaResponseError, match="server reported a failure"):
+        if use_async:
+            await async_client.branches.apply("feature", adds=["memory-1"])
+        else:
+            sync_client.branches.apply("feature", adds=["memory-1"])

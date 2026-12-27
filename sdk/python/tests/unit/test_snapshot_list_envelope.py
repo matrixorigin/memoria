@@ -31,10 +31,15 @@ VALID = [
     ({"items": [{"name": "legacy"}]}, ["legacy"]),
     ({"snapshots": [{"name": "current"}]}, ["current"]),
     ({"snapshots": [], "items": [{"name": "stale"}]}, []),
+    ({"snapshots": [{"name": "current"}], "success": True, "error": None}, ["current"]),
+    ({"items": [], "ok": True, "error": ""}, []),
 ]
 
 BAD = [
     {"error": "upstream response changed"},
+    {"snapshots": [{"name": "stale"}], "success": False},
+    {"items": [], "error": "snapshot lookup failed"},
+    {"snapshots": [], "ok": False},
     {"snapshots": "not a list"},
     {"snapshots": {"name": "not a list"}},
     {"snapshots": [{"name": "fine"}, {"id": "missing-name"}]},

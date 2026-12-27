@@ -238,13 +238,14 @@ pub fn extract_entities(text: &str) -> Vec<ExtractedEntity> {
     let text_lower = text.to_lowercase();
     for term in TECH_TERMS {
         // word boundary check
-        if let Some(pos) = text_lower.find(term) {
+        for (pos, _) in text_lower.match_indices(term) {
             let before_ok = pos == 0 || !text_lower.as_bytes()[pos - 1].is_ascii_alphanumeric();
             let after_pos = pos + term.len();
             let after_ok = after_pos >= text_lower.len()
                 || !text_lower.as_bytes()[after_pos].is_ascii_alphanumeric();
             if before_ok && after_ok {
                 add(term, term, "tech");
+                break;
             }
         }
     }
@@ -417,6 +418,53 @@ mod tests {
         let names: Vec<&str> = e.iter().map(|x| x.name.as_str()).collect();
         assert!(names.contains(&"docker"), "{names:?}");
         assert!(names.contains(&"rust"), "{names:?}");
+    }
+
+    #[test]
+    fn test_known_tech_term_after_embedded_occurrence() {
+        for (text, expected) in [
+            ("We trust rust for parsing", "rust"),
+            ("We blacken logs with black", "black"),
+            ("We expressively use express", "express"),
+            ("cargo uses go", "go"),
+        ] {
+            let entities = extract_entities(text);
+            assert!(
+                entities
+                    .iter()
+                    .any(|entity| entity.name == expected && entity.entity_type == "tech"),
+                "{text}: {entities:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_embedded_occurrences_alone_do_not_create_tech_entities() {
+        for (text, absent) in [
+            ("We trust the output", "rust"),
+            ("We blacken logs", "black"),
+            ("We expressively write", "express"),
+            ("cargo ships", "go"),
+        ] {
+            assert!(
+                !extract_entities(text)
+                    .iter()
+                    .any(|entity| entity.name == absent),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_multiple_valid_occurrences_after_embedded_one_are_deduplicated() {
+        let entities = extract_entities("We trust rust, rust again.");
+        assert_eq!(
+            entities
+                .iter()
+                .filter(|entity| entity.name == "rust")
+                .count(),
+            1
+        );
     }
 
     #[test]

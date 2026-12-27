@@ -53,6 +53,13 @@ describe("Group 2: Memory Context Injection", () => {
       expect(result).toMatch(/\.\.\.$/);
     });
 
+    it("keeps a whole emoji or omits it when the suffix would split it", () => {
+      const text = "abc😀defgh";
+      expect(truncateText(text, 7)).toBe("abc...");
+      expect(truncateText(text, 8)).toBe("abc😀...");
+      expect(truncateText(text, text.length)).toBe(text);
+    });
+
     it("uses default maxChars of 160", () => {
       const long = "x".repeat(200);
       const result = truncateText(long);
@@ -146,6 +153,27 @@ describe("Group 2: Memory Context Injection", () => {
   // ── formatMemoryList ─────────────────────────────────────
 
   describe("formatMemoryList", () => {
+    it.each([[136,"e\u0301"],[135,"🇨🇳"],[135,"👩‍💻"],[135,"👍🏽"]] as const)(
+      "does not split a grapheme at the preview boundary (%s, %s)",
+      (length, glyph) => {
+        const prefix = "a".repeat(length);
+        expect(formatMemoryList([mem({content: prefix + glyph + " suffix"})]))
+          .toBe(`1. [memory] memoryId="test-id" ${prefix}...`);
+      },
+    );
+
+    it("retains a complete grapheme within the preview budget", () => {
+      const prefix = "a".repeat(130);
+      expect(formatMemoryList([mem({content: prefix + "🇨🇳 Shanghai"})]))
+        .toBe(`1. [memory] memoryId="test-id" ${prefix}🇨🇳 Sh...`);
+    });
+
+    it("does not split a supplementary character at the default preview limit", () => {
+      const prefix = "a".repeat(136);
+      const result = formatMemoryList([mem({ content: prefix + "𠮷野家です" })]);
+      expect(result).toBe(`1. [memory] memoryId="test-id" ${prefix}...`);
+    });
+
     it("2.12 empty array returns 'No memories found.'", () => {
       expect(formatMemoryList([])).toBe("No memories found.");
     });

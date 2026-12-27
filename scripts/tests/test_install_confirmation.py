@@ -1,4 +1,4 @@
-"""Exercise the Unix installer's confirmation prompt without a controlling terminal."""
+"""Exercise the Unix installer's confirmation prompt and PATH instructions offline."""
 
 import os
 from pathlib import Path
@@ -12,6 +12,36 @@ INSTALLER = Path(__file__).resolve().parents[1] / "install.sh"
 
 
 class InstallConfirmationTest(unittest.TestCase):
+    def test_fish_path_hint_keeps_the_install_directory_in_one_argument(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            # Reuse a matching CLI and fail any unexpected download locally.
+            curl = root / "curl"
+            curl.write_text("#!/bin/sh\nexit 1\n")
+            curl.chmod(0o755)
+            env = {
+                **os.environ,
+                "TERM": "dumb",
+                "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+            }
+            for name, quoted in (
+                ("custom bin", "custom bin"),
+                (r"Sam's tools\bin", r"Sam\'s tools\\bin"),
+            ):
+                target = root / name
+                target.mkdir()
+                existing = target / "memoria"
+                existing.write_text('#!/bin/sh\necho "memoria 1.2.3"\n')
+                existing.chmod(0o755)
+                for shell in ("/usr/bin/fish", "/bin/sh"):
+                    with self.subTest(shell=shell, name=name):
+                        output = subprocess.check_output(
+                            ["sh", str(INSTALLER), "-y", "--no-telemetry",
+                             "-v", "v1.2.3", "-d", str(target)],
+                            text=True, timeout=10, env={**env, "SHELL": shell},
+                        )
+                        self.assertIn(f"fish_add_path '{root}/{quoted}'", output)
+
     def test_unreadable_prompt_fails_before_installation(self):
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / "bin"
