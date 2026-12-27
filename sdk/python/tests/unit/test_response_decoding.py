@@ -7,7 +7,13 @@ import json
 import httpx
 import pytest
 
-from memoria import AsyncMemoriaClient, MemoriaClient, MemoriaConnectionError, _http
+from memoria import (
+    AsyncMemoriaClient,
+    MemoriaClient,
+    MemoriaConnectionError,
+    MemoriaUnprocessableError,
+    _http,
+)
 
 
 @pytest.fixture(params=["sync", "async"])
@@ -79,6 +85,28 @@ def test_corrupt_gzip_recovers_only_when_replay_is_allowed(invoke, operation, un
         requests[1].content,
     )
     assert delays == [0.5]
+
+
+def test_corrupt_gzip_retry_surfaces_final_validation_error(invoke):
+    call, delays = invoke
+    requests = []
+    detail = [{"loc": ["query", "limit"], "msg": "超出分页限制"}]
+
+    def handle(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return encoded_response(b"invalid gzip")
+        return httpx.Response(422, json={"detail": detail})
+
+    # A spare retry must not replay the validation failure or mask it with the decode error.
+    with pytest.raises(MemoriaUnprocessableError) as caught:
+        call(handle, operation="list", retries=2)
+
+    assert len(requests) == 2
+    assert delays == [0.5]
+    assert caught.value.status_code == 422
+    assert isinstance(caught.value.detail, str)
+    assert json.loads(caught.value.detail) == detail
 
 
 @pytest.mark.parametrize(
