@@ -19,6 +19,8 @@ BAD_RESPONSES: list[Any] = [
     {"name": BRANCH, "error": "storage failed"},
     {"name": BRANCH, "success": False},
     {"result": f"Created branch '{BRANCH}'", "success": False},
+    {"name": BRANCH, "ok": False},
+    {"result": f"Created branch '{BRANCH}'", "ok": False},
     {"name": BRANCH, "result": "storage failed"},
     {"name": "wrong-branch"},
     {"result": "storage failed"},
@@ -33,6 +35,8 @@ GOOD_RESPONSES: list[dict[str, Any]] = [
     {"name": BRANCH, "active": False},
     {"name": BRANCH, "success": True},
     {"result": f"Created branch '{BRANCH}'", "success": True},
+    {"name": BRANCH, "ok": True},
+    {"result": f"Created branch '{BRANCH}'", "ok": True},
 ]
 
 
