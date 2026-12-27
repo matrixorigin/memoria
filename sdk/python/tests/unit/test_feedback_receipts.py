@@ -69,3 +69,33 @@ async def test_feedback_accepts_matching_or_legacy_response(
     else:
         result = sync_client.memories.feedback("mem-1", signal="useful")
     assert result is None
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+async def test_feedback_rejects_previous_receipt_when_signal_changes(
+    httpx_mock: HTTPXMock, use_async: bool
+) -> None:
+    base_url = "https://memoria.test"
+    first = {"signal": "outdated", "context": "旧版本"}
+    second = {"signal": "wrong", "context": "数值错误"}
+    # Both writes target the same memory, but only the first is acknowledged.
+    for body in (first, second):
+        httpx_mock.add_response(
+            method="POST",
+            url=f"{base_url}/v1/memories/mem-1/feedback",
+            match_json=body,
+            status_code=201,
+            json={**RECEIPT, "signal": "outdated"},
+        )
+
+    if use_async:
+        async with AsyncMemoriaClient(base_url, "test-key") as client:
+            await client.memories.feedback("mem-1", **first)
+            with pytest.raises(MemoriaResponseError, match="feedback"):
+                await client.memories.feedback("mem-1", **second)
+    else:
+        with MemoriaClient(base_url, "test-key") as sync:
+            sync.memories.feedback("mem-1", **first)
+            with pytest.raises(MemoriaResponseError, match="feedback"):
+                sync.memories.feedback("mem-1", **second)
+    assert len(httpx_mock.get_requests()) == 2
