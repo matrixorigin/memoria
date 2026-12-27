@@ -25,15 +25,17 @@ if TYPE_CHECKING:
     from .._http import _HttpTransport
 
 
-def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in d.items() if v is not None}
+def _force_body(force: bool) -> dict[str, bool]:
+    if not isinstance(force, bool):
+        raise MemoriaValidationError("force must be a boolean")
+    return {"force": True} if force else {}
 
 
 def _reflect_body(mode: str, force: bool) -> dict[str, Any]:
     # Only the exact "candidates" mode guarantees a read-only preview.
     if not isinstance(mode, str) or mode not in ("auto", "candidates", "internal"):
         raise MemoriaValidationError("reflect: mode must be auto, candidates, or internal")
-    return _strip_none({"force": force if force else None, "mode": mode})
+    return {**_force_body(force), "mode": mode}
 
 
 def _decode_governance(data: Any) -> GovernanceResult:
@@ -50,12 +52,12 @@ class GovernanceResource:
         self._client = client
 
     def run(self, *, force: bool = False) -> GovernanceResult:
-        body = _strip_none({"force": force if force else None})
+        body = _force_body(force)
         data = self._client._request("POST", "/v1/governance", json=body)
         return _decode_governance(data)
 
     def consolidate(self, *, force: bool = False) -> GovernanceResult:
-        body = _strip_none({"force": force if force else None})
+        body = _force_body(force)
         data = self._client._request("POST", "/v1/consolidate", json=body)
         return _decode_governance(data)
 
@@ -72,12 +74,12 @@ class AsyncGovernanceResource:
         self._client = client
 
     async def run(self, *, force: bool = False) -> GovernanceResult:
-        body = _strip_none({"force": force if force else None})
+        body = _force_body(force)
         data = await self._client._arequest("POST", "/v1/governance", json=body)
         return _decode_governance(data)
 
     async def consolidate(self, *, force: bool = False) -> GovernanceResult:
-        body = _strip_none({"force": force if force else None})
+        body = _force_body(force)
         data = await self._client._arequest("POST", "/v1/consolidate", json=body)
         return _decode_governance(data)
 

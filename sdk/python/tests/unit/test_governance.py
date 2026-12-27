@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pytest_httpx import HTTPXMock
 
-from memoria import MemoriaClient, MemoriaResponseError
+from memoria import MemoriaClient, MemoriaResponseError, MemoriaValidationError
 from memoria.models import GovernanceResult
 from tests.conftest import API_KEY, BASE_URL
 
@@ -25,9 +25,7 @@ def test_governance_run_executes(httpx_mock: HTTPXMock, client: MemoriaClient) -
     assert result.cleaned_stale == 5
 
 
-def test_governance_run_skipped_on_cooldown(
-    httpx_mock: HTTPXMock, client: MemoriaClient
-) -> None:
+def test_governance_run_skipped_on_cooldown(httpx_mock: HTTPXMock, client: MemoriaClient) -> None:
     httpx_mock.add_response(json={"skipped": True, "cooldown_remaining_s": 3540})
     result = client.governance.run()
     assert result.skipped is True
@@ -43,6 +41,7 @@ def test_governance_run_force(httpx_mock: HTTPXMock, client: MemoriaClient) -> N
     req = httpx_mock.get_request()
     assert req is not None
     import json
+
     body = json.loads(req.content)
     assert body.get("force") is True
 
@@ -84,9 +83,7 @@ def test_reflect_candidates_mode_never_skipped(
     httpx_mock: HTTPXMock, client: MemoriaClient
 ) -> None:
     """mode='candidates' never has a cooldown."""
-    httpx_mock.add_response(
-        json={"skipped": False, "candidates": [{"id": "c1"}, {"id": "c2"}]}
-    )
+    httpx_mock.add_response(json={"skipped": False, "candidates": [{"id": "c1"}, {"id": "c2"}]})
     result = client.governance.reflect(mode="candidates")
     assert result.skipped is False
     assert len(result.candidates) == 2
@@ -151,3 +148,18 @@ async def test_consolidate_rejects_unusable_status(
 def test_consolidate_preserves_optional_status(sync_client, httpx_mock, status):
     httpx_mock.add_response(json={"status": status})
     assert sync_client.governance.consolidate().status == status
+
+
+@pytest.mark.parametrize("method", ["run", "consolidate", "reflect"])
+@pytest.mark.parametrize("force", [None, 0, 1, "", "false", []])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_invalid_force_never_dispatches(
+    sync_client, async_client, httpx_mock, method, force, asynchronous
+):
+    httpx_mock.add_response(json={"skipped": False}, is_optional=True)
+    with pytest.raises(MemoriaValidationError, match="force"):
+        if asynchronous:
+            await getattr(async_client.governance, method)(force=force)
+        else:
+            getattr(sync_client.governance, method)(force=force)
+    assert not httpx_mock.get_requests()
