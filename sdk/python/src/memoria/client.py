@@ -31,7 +31,7 @@ from .exceptions import (
 from .models import ObserveResult
 from .resources.branches import AsyncBranchesResource, BranchesResource
 from .resources.governance import AsyncGovernanceResource, GovernanceResource
-from .resources.memories import AsyncMemoriesResource, MemoriesResource
+from .resources.memories import AsyncMemoriesResource, MemoriesResource, _validate_write_branch
 from .resources.profile import AsyncProfileResource, ProfileResource
 from .resources.snapshots import AsyncSnapshotsResource, SnapshotsResource
 
@@ -41,13 +41,7 @@ def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
 
 
 def _observe_branch(branch: str | None) -> str | None:
-    # The API trims branch names and treats a blank name as the active branch.
-    if branch is not None and (
-        not isinstance(branch, str) or not branch or branch != branch.strip()
-    ):
-        raise MemoriaValidationError(
-            "observe: branch must be a non-empty string without surrounding whitespace"
-        )
+    _validate_write_branch(branch, operation="observe")
     return branch
 
 

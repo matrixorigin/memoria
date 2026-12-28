@@ -38,14 +38,15 @@ def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None}
 
 
-def _validate_write_branch(branch: object) -> None:
+def _validate_write_branch(branch: object, *, operation: str | None = None) -> None:
     # The API trims names and treats blanks as omitted. That can silently
     # redirect a write, even by ID when two branches share the same memory.
     if branch is not None and (
         not isinstance(branch, str) or not branch or branch != branch.strip()
     ):
+        message = "branch must be a non-empty string without surrounding whitespace"
         raise MemoriaValidationError(
-            "branch must be a non-empty string without surrounding whitespace or None"
+            f"{operation}: {message}" if operation else f"{message} or None"
         )
 
 
@@ -407,14 +408,7 @@ def _validate_correction_filters(
     memory_types: list[str] | None,
     branch: str | None,
 ) -> None:
-    # The API trims branch names and uses the active branch for a blank value.
-    # Reject ambiguous overrides before the server selects a memory to overwrite.
-    if branch is not None and (
-        not isinstance(branch, str) or not branch or branch != branch.strip()
-    ):
-        raise MemoriaValidationError(
-            "correct_by_query: branch must be a non-empty string without surrounding whitespace"
-        )
+    _validate_write_branch(branch, operation="correct_by_query")
     # The server drops blank filters before picking a single memory to overwrite.
     # An explicit [] already means unrestricted types, just like omission.
     if isinstance(subject_id, str) and not subject_id.strip():
