@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
+import httpx
 import pytest
 from pytest_httpx import HTTPXMock
 
@@ -11,6 +13,53 @@ from memoria import AsyncMemoriaClient, MemoriaClient, MemoriaValidationError
 from tests.conftest import API_KEY, BASE_URL, MEMORY_STUB
 
 OBSERVED_AT = "2024-02-03T04:05:06Z"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+async def test_historical_import_survives_lost_receipt(
+    httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch, asynchronous: bool
+) -> None:
+    # The first write may have committed. Both import fields affect the request hash.
+    monkeypatch.setattr("memoria._http._backoff", lambda _: 0)
+    fields = {
+        "content": MEMORY_STUB["content"],
+        "branch": "archive",
+        "idempotency_key": "history-7",
+        "observed_at": "2024-02-03T00:05:06+05:30",
+        "initial_confidence": 0.0,
+    }
+    url = f"{BASE_URL}/v1/memories/idempotent"
+    first_body = b""
+
+    def lose_receipt(request: httpx.Request) -> httpx.Response:
+        # The transport can reuse the request object, so capture the bytes at send time.
+        nonlocal first_body
+        first_body = request.content
+        raise httpx.ReadTimeout("lost receipt", request=request)
+
+    httpx_mock.add_callback(lose_receipt, method="POST", url=url)
+    httpx_mock.add_response(
+        method="POST",
+        url=url,
+        status_code=201,
+        json={**MEMORY_STUB, "observed_at": "2024-02-02T18:35:06+00:00", "initial_confidence": 0.0},
+    )
+
+    if asynchronous:
+        async with AsyncMemoriaClient(BASE_URL, API_KEY, max_retries=1) as client:
+            memory = await client.memories.store(**fields)
+    else:
+        with MemoriaClient(BASE_URL, API_KEY, max_retries=1) as sync_client:
+            memory = sync_client.memories.store(**fields)
+
+    _, retry = httpx_mock.get_requests()
+    assert first_body == retry.content
+    body = json.loads(first_body)
+    assert {key: body[key] for key in fields} == fields
+    assert body["initial_confidence"] is not False
+    assert memory.memory_id == MEMORY_STUB["memory_id"]
+    assert memory.observed_at == datetime.fromisoformat(fields["observed_at"])
+    assert memory.initial_confidence == 0.0
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
