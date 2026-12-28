@@ -49,6 +49,8 @@ describe("memory_search and memory_get line ranges", () => {
 
     for (const [from, lines, expected] of [
       [hit.startLine, hit.endLine - hit.startLine + 1, "alpha\n\nbravo\n中文😀\n"],
+      [undefined, 1, "alpha"],
+      [3, undefined, "bravo\n中文😀\n"],
       [2, 2, "\nbravo"],
       [4, 2, "中文😀\n"],
       [5, 1, ""],
@@ -56,6 +58,10 @@ describe("memory_search and memory_get line ranges", () => {
     ] as const) {
       const read = await get.execute("read", { path: hit.path, from, lines });
       expect(read.details).toMatchObject({ path: hit.path, text: expected });
+      expect(JSON.parse(read.content[0].text)).toMatchObject({
+        text: expected,
+        memory: { content: expected },
+      });
       expect(read.details.disabled).not.toBe(true);
     }
     // Search caches the full record; line reads should use the same content.
@@ -72,10 +78,23 @@ describe("memory_search and memory_get line ranges", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("uses the same one-based slicing when a direct read misses the cache", async () => {
-    const { get, fetchMock } = registerTools("first\r\nsecond\r\nthird");
-    const read = await get.execute("read", { path: "memoria://memory-lines", from: 2, lines: 1 });
-    expect(read.details).toMatchObject({ path: "memoria://memory-lines", text: "second" });
+  it("limits the serialized memory on a cache miss without truncating later reads", async () => {
+    const content = "first\r\nsecond\r\nthird";
+    const { get, fetchMock } = registerTools(content);
+    const path = "memoria://memory-lines";
+    const read = await get.execute("read", { path, from: 2, lines: 1 });
+    expect(read.details).toMatchObject({ path, text: "second" });
+    expect(JSON.parse(read.content[0].text)).toMatchObject({
+      path,
+      text: "second",
+      memory: { memory_id: "memory-lines", memory_type: "semantic", content: "second" },
+    });
+
+    const full = await get.execute("full", { path });
+    expect(JSON.parse(full.content[0].text)).toMatchObject({
+      text: "first\nsecond\nthird",
+      memory: { content },
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][1]?.method).toBe("GET");
   });
