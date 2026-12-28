@@ -2734,7 +2734,10 @@ fn cmd_init(
             #[cfg(feature = "local-embedding")]
             println!("\n💡 No --embedding-provider specified. Using local embedding (all-MiniLM-L6-v2, dim=384).\n   Model will be downloaded on first query (~30MB to ~/.cache/fastembed/).");
             #[cfg(not(feature = "local-embedding"))]
-            println!("\n⚠️  No --embedding-provider specified and this binary was built WITHOUT local-embedding.\n   Edit the env block in the generated mcp.json to configure an embedding service,\n   or re-run with: memoria init --tool {} --embedding-provider openai --embedding-api-key sk-...", tools.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(","));
+            println!(
+                "\n⚠️  No --embedding-provider specified and this binary was built WITHOUT local-embedding.\n   Edit the env block in the generated mcp.json to configure an embedding service,\n   or re-run with: memoria init {} --embedding-provider openai --embedding-api-key sk-...",
+                tools.iter().map(|tool| format!("--tool {tool}")).collect::<Vec<_>>().join(" ")
+            );
         }
         println!("\n📝 Generated config includes all environment variables (empty = not configured).\n   Edit the env block in the mcp.json file to fill in your values.");
     }
