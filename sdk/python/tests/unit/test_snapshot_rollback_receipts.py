@@ -12,13 +12,32 @@ NAME = "backup_2026"
 RESULT = f"Rolled back to snapshot '{NAME}'"
 
 
-async def _rollback(asynchronous: bool) -> None:
+async def _rollback(asynchronous: bool, name: str = NAME) -> None:
     if asynchronous:
         async with AsyncMemoriaClient(BASE_URL, API_KEY, max_retries=2) as client:
-            await client.snapshots.rollback(NAME)
+            await client.snapshots.rollback(name)
     else:
         with MemoriaClient(BASE_URL, API_KEY, max_retries=2) as sync_client:
-            sync_client.snapshots.rollback(NAME)
+            sync_client.snapshots.rollback(name)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("echo", ["月结_Q1", "月结_q1"], ids=["exact", "case-mismatch"])
+async def test_rollback_requires_exact_unicode_display_name(
+    httpx_mock: HTTPXMock, asynchronous: bool, echo: str
+) -> None:
+    name = "月结_Q1"
+    httpx_mock.add_response(
+        method="POST",
+        url=f"{BASE_URL}/v1/snapshots/{name}/rollback",
+        json={"result": f"Rolled back to snapshot '{echo}'"},
+    )
+    if echo == name:
+        await _rollback(asynchronous, name)
+    else:
+        with pytest.raises(MemoriaResponseError, match="snapshot rollback"):
+            await _rollback(asynchronous, name)
+    assert len(httpx_mock.get_requests()) == 1
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
