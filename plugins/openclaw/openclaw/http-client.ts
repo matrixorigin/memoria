@@ -512,7 +512,7 @@ export class MemoriaHttpTransport {
     if (Array.isArray(data)) {
       return this.formatMemoryItems(data);
     }
-    if (rec?.success === false || rec?.error) {
+    if (rec?.success === false || rec?.ok === false || rec?.error) {
       throw new Error("Invalid Memoria API memory list response: server reported failure");
     }
     if (Array.isArray(rec?.results)) {

@@ -78,13 +78,15 @@ function mockSearch(response: unknown) {
 }
 
 it.each([
+  { response: { results: [hit], ok: false } },
+  { response: { items: [hit], success: true, ok: false } },
   { response: [hit, null] },
   { response: { results: ["invalid", hit] } },
   { response: { items: [hit, []] } },
   { response: [{ ...hit, memory_id: " " }] },
   { response: [{ ...hit, memory_id: 42 }] },
   { response: [{ ...hit, content: null }] },
-])("memory_forget stops before purge on malformed candidates %j", async ({ response }) => {
+])("memory_forget stops before purge on failed or malformed lookups %j", async ({ response }) => {
   const fetch = mockSearch(response);
   await expect(getTool("memory_forget").execute("forget", { query: "reminder" }))
     .rejects.toThrow(/invalid memoria api memory list response/i);
