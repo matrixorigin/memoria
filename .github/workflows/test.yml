@@ -99,3 +99,5 @@ jobs:
       - name: Run Python SDK unit suite
         working-directory: sdk/python
         run: python -m pytest tests/unit/ -q
+      - name: Test Python SDK Make targets
+        run: python -m pytest scripts/tests/test_python_sdk_targets.py -q
