@@ -346,9 +346,8 @@ revoke-keys: check-env
 
 SDK_PYTHON_DIR = sdk/python
 MEMORIA_BASE_URL ?= http://localhost:$${API_PORT:-8100}
-# Resolve Python interpreter: prefer .venv inside the SDK dir, fall back to python3
-SDK_PYTHON_ABS := $(abspath $(SDK_PYTHON_DIR))
-SDK_PYTHON := $(shell [ -f "$(SDK_PYTHON_ABS)/.venv/bin/python" ] && echo "$(SDK_PYTHON_ABS)/.venv/bin/python" || echo python3)
+# Both targets run from the SDK directory. Keep the checkout path out of the command.
+SDK_PYTHON := $(shell [ -f "$(SDK_PYTHON_DIR)/.venv/bin/python" ] && echo .venv/bin/python || echo python3)
 
 # Integration tests: unit + integration (needs `make up` first)
 python-sdk-test: check-env
