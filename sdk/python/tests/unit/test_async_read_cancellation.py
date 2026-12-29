@@ -3,12 +3,42 @@
 import asyncio
 
 import pytest
+import trio
+from trio.testing import MockClock
 
 from memoria import AsyncMemoriaClient, _http
 
 BASE_URL = "https://memoria.invalid"
 PROFILE_URL = f"{BASE_URL}/v1/profiles/me"
 PROFILE = {"user_id": "synthetic-user", "profile": "Release notes"}
+
+
+def test_trio_deadline_cancels_only_the_current_read_backoff(httpx_mock):
+    url = f"{BASE_URL}/v1/memories"
+    httpx_mock.add_response(method="GET", url=f"{url}?limit=2", status_code=503)
+
+    async def run():
+        async with AsyncMemoriaClient(BASE_URL, "synthetic-key", max_retries=1) as client:
+            # The caller's deadline expires during the first 0.5 s backoff.
+            with trio.move_on_after(0.2) as deadline:
+                await client.memories.list(limit=2)
+            assert deadline.cancelled_caught
+            assert len(httpx_mock.get_requests()) == 1
+
+            # A new read on the same client still has its own retry available.
+            httpx_mock.add_response(method="GET", url=f"{url}?limit=1", status_code=503)
+            httpx_mock.add_response(
+                method="GET",
+                url=f"{url}?limit=1",
+                json={"items": [{"memory_id": "m1", "content": "Recovered note"}]},
+            )
+            with trio.fail_after(5):
+                page = await client.memories.list(limit=1)
+            assert [item.content for item in page.items] == ["Recovered note"]
+
+    # Advance virtual time without replacing the SDK's sleep or retry logic.
+    trio.run(run, clock=MockClock(autojump_threshold=0))
+    assert [request.url.params["limit"] for request in httpx_mock.get_requests()] == ["2", "1", "1"]
 
 
 async def cancel_after_entering(task, entered):
