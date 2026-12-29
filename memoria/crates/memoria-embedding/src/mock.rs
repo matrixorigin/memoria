@@ -109,6 +109,29 @@ mod tests {
         assert_eq!(e.embed("x").await.unwrap(), e.embed("x").await.unwrap());
     }
 
+    #[tokio::test]
+    async fn embed_batch_returns_no_vectors_for_empty_input() {
+        let e = MockEmbedder::new(64);
+        assert!(e.embed_batch(&[]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn embed_batch_preserves_order_and_duplicates() {
+        let e = MockEmbedder::new(64);
+        let texts = ["violet moon", "amber lake", "violet moon", "silver kite"].map(String::from);
+        let vectors = e.embed_batch(&texts).await.unwrap();
+
+        assert_eq!(vectors.len(), texts.len());
+        assert_eq!(vectors[0], vectors[2]);
+        assert_ne!(vectors[0], vectors[1]);
+        for (text, vector) in texts.iter().zip(&vectors) {
+            assert_eq!(vector, &e.embed(text).await.unwrap(), "input {text:?}");
+            assert_eq!(vector.len(), 64);
+            let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+            assert!((norm - 1.0).abs() < 1e-4, "not unit: {norm}");
+        }
+    }
+
     /// Old algorithm (pre-SplitMix) vs new: L2 is above the default dedup
     /// threshold (~0.3162), so upgrades cannot rely on vector equality for the
     /// same text.
