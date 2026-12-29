@@ -79,6 +79,8 @@ class Outbox:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM events WHERE id=?", (event,)).fetchone():
                 return False
+            # A turn may arrive before the worker's first claim after a restart.
+            expire_inflight(db, binding)
             count = db.execute(
                 "SELECT COUNT(*) FROM events WHERE binding=? AND state IN ('pending','inflight')",
                 (binding,),
