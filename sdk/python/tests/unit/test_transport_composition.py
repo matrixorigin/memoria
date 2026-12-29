@@ -64,11 +64,20 @@ async def test_snapshot_retry_after_then_empty_json_shares_budget(httpx_mock, cl
 
 
 @pytest.mark.parametrize("resource", ["branches", "snapshots", "memories"])
-async def test_pending_delete_stops_after_pre_send_retry(httpx_mock, client_call, resource):
+@pytest.mark.parametrize(
+    "status,body,expected",
+    [
+        (202, {"status": "pending"}, "202"),
+        (200, {"success": False}, "delete"),
+    ],
+)
+async def test_unconfirmed_delete_stops_after_pre_send_retry(
+    httpx_mock, client_call, resource, status, body, expected
+):
     call, delays, _ = client_call
     httpx_mock.add_exception(httpx.ConnectTimeout("not sent"))
-    httpx_mock.add_response(status_code=202, json={"status": "pending"})
-    with pytest.raises(MemoriaResponseError, match="202"):
+    httpx_mock.add_response(status_code=status, json=body)
+    with pytest.raises(MemoriaResponseError, match=expected):
         await call(resource, "delete", ("fixture",), max_retries=3, retry_unsafe_writes=True)
     requests = httpx_mock.get_requests()
     assert delays == [0.5]
