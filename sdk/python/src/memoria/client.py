@@ -64,7 +64,9 @@ def _check_health_response(data: Any) -> bool:
     # Preserve the existing empty-success contract (204, empty 200 or JSON null).
     if data is None:
         return True
-    if isinstance(data, dict) and (data.get("success") is False or data.get("error")):
+    if isinstance(data, dict) and (
+        data.get("success") is False or data.get("ok") is False or data.get("error")
+    ):
         raise MemoriaResponseError("Invalid health response: explicit failure")
     # A proxy can serve its own HTML page with HTTP 200 on an unknown route.
     status = data.get("status") if isinstance(data, dict) else data
