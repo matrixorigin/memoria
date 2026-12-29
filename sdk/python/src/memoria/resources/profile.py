@@ -24,7 +24,9 @@ def _profile_params(subject_id: str | None, branch: str | None) -> dict[str, str
 
 def _decode_profile(data: Any) -> Profile:
     # A valid-looking profile cannot override an explicit failure receipt.
-    if isinstance(data, dict) and (data.get("success") is False or data.get("error")):
+    if isinstance(data, dict) and (
+        data.get("success") is False or data.get("ok") is False or data.get("error")
+    ):
         raise MemoriaResponseError("Invalid profile response: server reported failure")
     return Profile.from_dict(data)
 
