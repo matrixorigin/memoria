@@ -641,10 +641,11 @@ const plugin = {
                   error: "memory not found",
                 });
               }
+              const text = sliceContent(memory.content, from, lines);
               return jsonResult({
                 path: rawPath,
-                text: sliceContent(memory.content, from, lines),
-                memory,
+                text,
+                memory: from === 1 && lines === undefined ? memory : { ...memory, content: text },
               });
             } catch (error) {
               return jsonResult({
