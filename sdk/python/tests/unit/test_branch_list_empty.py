@@ -3,7 +3,7 @@
 import httpx
 import pytest
 
-from memoria import MemoriaResponseError, _http
+from memoria import MemoriaResponseError, MemoriaValidationError, _http
 from memoria.resources.branches import AsyncBranchesResource, BranchesResource
 
 
@@ -75,3 +75,46 @@ async def test_async_branch_list_rejects_invalid_name(async_client, httpx_mock):
     httpx_mock.add_response(json=[{"name": []}])
     with pytest.raises(MemoriaResponseError, match="name"):
         await async_client.branches.list()
+
+
+@pytest.mark.parametrize("legacy_active", [True, False])
+def test_branch_list_preserves_legacy_empty_name(sync_client, httpx_mock, legacy_active):
+    httpx_mock.add_response(
+        json={
+            "branches": [{"name": "main"}, {"name": "", "active": legacy_active}, {"name": "work"}]
+        }
+    )
+    branches = sync_client.branches.list()
+    assert [branch.name for branch in branches] == ["main", "", "work"]
+    assert branches[1].active is legacy_active
+
+
+@pytest.mark.parametrize("legacy_active", [True, False])
+async def test_async_branch_list_preserves_empty_legacy_name(
+    async_client, httpx_mock, legacy_active
+):
+    httpx_mock.add_response(json=[{"name": "main"}, {"name": "", "active": legacy_active}])
+    branches = await async_client.branches.list()
+    assert [branch.name for branch in branches] == ["main", ""]
+    assert branches[1].active is legacy_active
+
+
+def test_branch_list_preserves_display_name(sync_client, httpx_mock):
+    httpx_mock.add_response(json={"branches": [{"name": " work "}]})
+    assert sync_client.branches.list()[0].name == " work "
+
+
+@pytest.mark.parametrize("operation", ["create", "checkout"])
+def test_empty_requested_branch_name_still_rejected(sync_client, httpx_mock, operation):
+    with pytest.raises(MemoriaValidationError, match="name"):
+        getattr(sync_client.branches, operation)("")
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize("operation", ["create", "checkout"])
+async def test_async_empty_requested_branch_name_still_rejected(
+    async_client, httpx_mock, operation
+):
+    with pytest.raises(MemoriaValidationError, match="name"):
+        await getattr(async_client.branches, operation)("")
+    assert not httpx_mock.get_requests()

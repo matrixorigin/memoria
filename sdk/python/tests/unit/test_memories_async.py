@@ -93,23 +93,25 @@ async def test_retrieve_happy_path(httpx_mock: HTTPXMock, client: AsyncMemoriaCl
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["MatrixOne", "ⓐ", "Ⓑ", "ⓐ + Ⓑ"])
 async def test_fulltext_search(
-    httpx_mock: HTTPXMock, client: AsyncMemoriaClient
+    httpx_mock: HTTPXMock, client: AsyncMemoriaClient, query: str
 ) -> None:
     response = {**MEMORY_STUB, "retrieval_score": 0.75}
     httpx_mock.add_response(json=[response])
     result = await client.memories.fulltext_search(
-        "MatrixOne", extra_metadata_filter={"scene": "incident"}, limit=10
+        query, extra_metadata_filter={"scene": "incident"}, limit=10
     )
     assert isinstance(result, RetrieveResult)
     assert result.items[0].retrieval_score == 0.75
     request = httpx_mock.get_request()
     assert request is not None
     assert request.url.path == "/v1/memories/fulltext-search"
+    assert json.loads(request.content)["query"] == query
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("query", ["____", " ___ !@ "])
+@pytest.mark.parametrize("query", ["____", " ___ !@ ", "！？"])
 async def test_fulltext_search_rejects_empty_token_query(
     httpx_mock: HTTPXMock, client: AsyncMemoriaClient, query: str
 ) -> None:

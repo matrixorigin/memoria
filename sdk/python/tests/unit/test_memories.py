@@ -238,7 +238,7 @@ def test_fulltext_search_with_structured_filters(
     assert body["branch"] == "experiment"
 
 
-@pytest.mark.parametrize("query", ["", "!!!", "____", " ___ !@ "])
+@pytest.mark.parametrize("query", ["", "!!!", "____", " ___ !@ ", "！？"])
 def test_fulltext_search_rejects_empty_token_query(
     httpx_mock: HTTPXMock, client: MemoriaClient, query: str
 ) -> None:
@@ -247,7 +247,7 @@ def test_fulltext_search_rejects_empty_token_query(
     assert not httpx_mock.get_requests()
 
 
-@pytest.mark.parametrize("query", ["_文_", "____ 7", "trace_id", "_ⓐ_"])
+@pytest.mark.parametrize("query", ["_文_", "____ 7", "trace_id", "_ⓐ_", "ⓐ", "Ⓑ", "ⓐ + Ⓑ"])
 def test_fulltext_search_preserves_searchable_terms(
     httpx_mock: HTTPXMock, client: MemoriaClient, query: str
 ) -> None:

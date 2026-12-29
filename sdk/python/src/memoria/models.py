@@ -290,6 +290,9 @@ class Branch:
     def from_dict(cls, d: dict[str, Any]) -> Branch:
         d = _require_object(d, "branch")
         name = d.get("name")
+        # Legacy servers could persist an empty display name. Listing must
+        # preserve it without rejecting the other records; write paths still
+        # validate their requested names before making a request.
         if not isinstance(name, str):
             raise MemoriaResponseError("Invalid branch response: name must be a string")
         active = d.get("active", False)

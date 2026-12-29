@@ -7,10 +7,60 @@ import json
 import pytest
 from pytest_httpx import HTTPXMock
 
-from memoria import AsyncMemoriaClient, MemoriaClient
+from memoria import AsyncMemoriaClient, MemoriaClient, MemoriaValidationError
 from tests.conftest import API_KEY, BASE_URL
 
 EMPTY_RESULTS = {"results": []}
+
+
+@pytest.mark.parametrize("method", ["retrieve", "search"])
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("field", ["subject_id", "branch"])
+@pytest.mark.parametrize("value", ["", " \t\u3000", []])
+async def test_rejects_unusable_retrieval_scope_before_dispatch(
+    httpx_mock: HTTPXMock,
+    sync_client: MemoriaClient,
+    async_client: AsyncMemoriaClient,
+    method: str,
+    use_async: bool,
+    field: str,
+    value: object,
+) -> None:
+    httpx_mock.add_response(json=EMPTY_RESULTS, is_optional=True)
+    with pytest.raises(MemoriaValidationError, match=f"{method}: {field}"):
+        if use_async:
+            await getattr(async_client.memories, method)("hello", **{field: value})
+        else:
+            getattr(sync_client.memories, method)("hello", **{field: value})
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize("method", ["retrieve", "search"])
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize("subject, branch", [(None, None), ("团队 A", "feature/team A")])
+async def test_preserves_retrieval_scope(
+    httpx_mock: HTTPXMock,
+    sync_client: MemoriaClient,
+    async_client: AsyncMemoriaClient,
+    method: str,
+    use_async: bool,
+    subject: str | None,
+    branch: str | None,
+) -> None:
+    httpx_mock.add_response(json=EMPTY_RESULTS)
+    scope = {"subject_id": subject, "branch": branch}
+    if use_async:
+        await getattr(async_client.memories, method)("hello", **scope)
+    else:
+        getattr(sync_client.memories, method)("hello", **scope)
+    request = httpx_mock.get_request()
+    assert request is not None
+    body = json.loads(request.content)
+    for key, value in scope.items():
+        if value is None:
+            assert key not in body
+        else:
+            assert body[key] == value
 
 
 @pytest.mark.parametrize("method", ["retrieve", "search"])

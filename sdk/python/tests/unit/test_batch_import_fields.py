@@ -77,3 +77,47 @@ async def test_batch_preserves_server_validation_errors(
     with pytest.raises(MemoriaUnprocessableError, match="invalid memory type"):
         await _store_batch(use_async, [{"content": "fact", "memory_type": "unknown"}])
     assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("location", ["batch", "second_item"])
+@pytest.mark.parametrize("invalid", ["", "\u3000", " release", "release\t", False])
+async def test_batch_rejects_ambiguous_branch_before_any_write(
+    httpx_mock, sync_client, async_client, use_async, location, invalid
+):
+    items = [{"content": "first"}, {"content": "second"}]
+    branch = "release"
+    if location == "batch":
+        branch = invalid
+    else:
+        items[1]["branch"] = invalid
+    httpx_mock.add_response(status_code=201, json=[MEMORY_STUB, MEMORY_STUB], is_optional=True)
+
+    with pytest.raises(MemoriaValidationError, match="branch"):
+        if use_async:
+            await async_client.memories.store_batch(items, branch=branch)
+        else:
+            sync_client.memories.store_batch(items, branch=branch)
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("branch", [None, "release 分支"])
+async def test_batch_preserves_exact_branch_and_unrelated_metadata(
+    httpx_mock, sync_client, async_client, use_async, branch
+):
+    items = [
+        {"content": "first", "branch": None},
+        {"content": "second", "branch": branch, "extra_metadata": {"branch": " padded "}},
+    ]
+    expected = json.loads(json.dumps({"memories": items}))
+    if branch is not None:
+        expected["branch"] = branch
+    httpx_mock.add_response(status_code=201, json=[MEMORY_STUB, MEMORY_STUB])
+
+    if use_async:
+        await async_client.memories.store_batch(items, branch=branch)
+    else:
+        sync_client.memories.store_batch(items, branch=branch)
+    assert json.loads(httpx_mock.get_request().content) == expected
+    assert items == expected["memories"]

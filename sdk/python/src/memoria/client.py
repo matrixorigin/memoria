@@ -31,13 +31,18 @@ from .exceptions import (
 from .models import ObserveResult
 from .resources.branches import AsyncBranchesResource, BranchesResource
 from .resources.governance import AsyncGovernanceResource, GovernanceResource
-from .resources.memories import AsyncMemoriesResource, MemoriesResource
+from .resources.memories import AsyncMemoriesResource, MemoriesResource, _validate_write_branch
 from .resources.profile import AsyncProfileResource, ProfileResource
 from .resources.snapshots import AsyncSnapshotsResource, SnapshotsResource
 
 
 def _strip_none(d: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in d.items() if v is not None}
+
+
+def _observe_branch(branch: str | None) -> str | None:
+    _validate_write_branch(branch, operation="observe")
+    return branch
 
 
 def _observe_exclusions(ids: list[str]) -> list[str]:
@@ -157,7 +162,7 @@ class MemoriaClient(_HttpTransport):
                 "messages": messages,
                 "session_id": session_id,
                 "subject_id": subject_id,
-                "branch": branch,
+                "branch": _observe_branch(branch),
             }
         )
         data = self._request("POST", "/v1/observe", json=body)
@@ -179,7 +184,7 @@ class MemoriaClient(_HttpTransport):
                 "exclude_memory_ids": _observe_exclusions(exclude_memory_ids),
                 "session_id": session_id,
                 "subject_id": subject_id,
-                "branch": branch,
+                "branch": _observe_branch(branch),
             }
         )
         data = self._request("POST", "/v1/observe/deduplicated", json=body)
@@ -275,7 +280,7 @@ class AsyncMemoriaClient(_HttpTransport):
                 "messages": messages,
                 "session_id": session_id,
                 "subject_id": subject_id,
-                "branch": branch,
+                "branch": _observe_branch(branch),
             }
         )
         data = await self._arequest("POST", "/v1/observe", json=body)
@@ -297,7 +302,7 @@ class AsyncMemoriaClient(_HttpTransport):
                 "exclude_memory_ids": _observe_exclusions(exclude_memory_ids),
                 "session_id": session_id,
                 "subject_id": subject_id,
-                "branch": branch,
+                "branch": _observe_branch(branch),
             }
         )
         data = await self._arequest("POST", "/v1/observe/deduplicated", json=body)
