@@ -188,7 +188,12 @@ def _map_error(resp: httpx.Response) -> MemoriaAPIError:
     if not isinstance(detail, str):
         detail = json.dumps(detail, ensure_ascii=False, separators=(",", ":"))
     if not detail:
-        detail = _HTTP_STATUS_TEXTS.get(resp.status_code, f"HTTP {resp.status_code}")
+        # Preserve existing SDK messages. MemoriaAPIError already includes the status code.
+        detail = (
+            _HTTP_STATUS_TEXTS.get(resp.status_code)
+            or httpx.codes.get_reason_phrase(resp.status_code)
+            or "Empty response body"
+        )
     sc = resp.status_code
     if sc == 401:
         return MemoriaAuthError(sc, detail)

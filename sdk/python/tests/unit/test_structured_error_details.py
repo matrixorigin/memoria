@@ -8,7 +8,12 @@ import httpx
 import pytest
 
 from memoria._http import _map_error
-from memoria.exceptions import MemoriaServerError, MemoriaUnprocessableError
+from memoria.exceptions import (
+    MemoriaAPIError,
+    MemoriaNotFoundError,
+    MemoriaServerError,
+    MemoriaUnprocessableError,
+)
 
 
 @pytest.mark.parametrize(
@@ -44,3 +49,29 @@ def test_plain_text_server_error_keeps_readable_detail():
     err = _map_error(httpx.Response(500, content=b"server exploded"))
     assert isinstance(err, MemoriaServerError)
     assert err.detail == "server exploded"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "status,error_type,expected",
+    [
+        (404, MemoriaNotFoundError, "Not Found"),
+        (408, MemoriaAPIError, "Request Timeout"),
+        (507, MemoriaServerError, "Insufficient Storage"),
+        (599, MemoriaServerError, "Empty response body"),
+    ],
+)
+async def test_empty_error_body_does_not_repeat_status(
+    sync_client, async_client, httpx_mock, asynchronous, status, error_type, expected
+):
+    httpx_mock.add_response(status_code=status)
+    with pytest.raises(error_type) as exc:
+        if asynchronous:
+            await async_client.memories.list()
+        else:
+            sync_client.memories.list()
+
+    assert type(exc.value) is error_type
+    assert exc.value.status_code == status
+    assert exc.value.detail == expected
+    assert str(exc.value) == f"HTTP {status}: {expected}"
