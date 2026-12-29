@@ -12,6 +12,8 @@ from tests.conftest import API_KEY, BASE_URL
     "fields",
     [
         {"success": False},
+        {"ok": False},
+        {"ok": False, "success": True},
         {"error": "not created"},
         {"success": False, "error": "not created"},
         {"success": True, "error": {"code": "not_created"}},
@@ -37,7 +39,9 @@ async def test_create_rejects_explicit_failure_without_replay(
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("fields", [{}, {"success": True, "error": None}, {"error": ""}])
+@pytest.mark.parametrize(
+    "fields", [{}, {"ok": True}, {"success": True, "error": None}, {"error": ""}]
+)
 async def test_create_preserves_server_selected_name(
     httpx_mock: HTTPXMock,
     sync_client: MemoriaClient,
