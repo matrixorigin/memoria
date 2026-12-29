@@ -264,7 +264,14 @@ profile = client.profile.me()
 
 ```python
 snap = client.snapshots.create(name="before_cleanup", description="...")
-snaps = client.snapshots.list(limit=20, offset=0)
+
+# Use cached counts only. None means unknown, 0 means no active memories.
+snaps = client.snapshots.list(limit=20, offset=0, resolve_memory_counts=False)
+for snapshot in snaps:
+    created = snapshot.created_at.isoformat() if snapshot.created_at is not None else "unknown"
+    count = snapshot.memory_count if snapshot.memory_count is not None else "unknown"
+    print(snapshot.name, created, count)
+
 client.snapshots.rollback(name="before_cleanup")
 
 # Delete — two REST paths, unified in delete() method
@@ -448,8 +455,9 @@ class PurgeResult:
 @dataclass
 class Snapshot:
     name: str
-    created_at: datetime
+    created_at: datetime | None = None
     description: str | None = None
+    memory_count: int | None = None
 
 @dataclass
 class Branch:
