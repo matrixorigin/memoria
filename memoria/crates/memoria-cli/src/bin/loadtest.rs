@@ -9,6 +9,7 @@
 use clap::{Parser, ValueEnum};
 use reqwest::Client;
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,9 +35,9 @@ struct Args {
     /// Seconds per scenario
     #[arg(long, default_value = "60")]
     duration: u64,
-    /// Concurrent users
+    /// Concurrent users (at least 1)
     #[arg(long, default_value = "10")]
-    users: usize,
+    users: NonZeroUsize,
     /// Scenario to run
     #[arg(long, value_enum, default_value_t = Scenario::All)]
     scenario: Scenario,
@@ -942,7 +943,7 @@ async fn run(args: &Args) -> anyhow::Result<()> {
     let base = args.api_url.trim_end_matches('/');
     let dur = Duration::from_secs(args.duration);
     let token = &args.token;
-    let n = args.users;
+    let n = args.users.get();
     let seed = args.seed;
 
     if !args.skip_preflight && !preflight(base, token).await {
@@ -1028,6 +1029,23 @@ async fn run(args: &Args) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_zero_users_before_preflight() {
+        let Err(err) = Args::try_parse_from(["loadtest", "--users", "0"]) else {
+            panic!("accepted zero concurrent users");
+        };
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+        assert_eq!(err.exit_code(), 2);
+    }
+
+    #[test]
+    fn accepts_one_user_and_defaults_to_ten() {
+        let one = Args::try_parse_from(["loadtest", "--users", "1"]).unwrap();
+        assert_eq!(one.users.get(), 1);
+        let default = Args::try_parse_from(["loadtest"]).unwrap();
+        assert_eq!(default.users.get(), 10);
+    }
 
     #[test]
     fn rejects_unknown_scenario_before_preflight() {
