@@ -178,22 +178,33 @@ def test_config_accepts_valid_api_port(url):
     assert Config.from_values({"api_url": url}).api_url == url
 
 
-@pytest.mark.parametrize("branch", [" release", "main\t", "项目\u3000"])
-def test_ambiguous_branch_cannot_start_a_provider_or_replace_settings(factory, branch):
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("branch", " release"),
+        ("branch", "main\t"),
+        ("branch", "项目\u3000"),
+        ("api_url", "https://example.test?"),
+        ("api_url", "http://localhost:8100/?"),
+        ("api_url", "https://example.test/?branch=other"),
+    ],
+)
+def test_invalid_destination_cannot_start_a_provider_or_replace_settings(factory, field, value):
     make, server = factory
-    provider = make(branch="release")
+    provider = make(branch="release", api_url="https://example.test/")
+    assert provider.is_available()
     home = provider._home
     path = home / "memoria.json"
     original = path.read_bytes()
 
-    with pytest.raises(ValueError, match="branch"):
-        provider.save_config({"branch": branch}, str(home))
+    with pytest.raises(ValueError, match=field):
+        provider.save_config({field: value}, str(home))
     assert path.read_bytes() == original
 
-    path.write_text(json.dumps({"branch": branch, "auto_capture": True}))
+    path.write_text(json.dumps({field: value, "auto_capture": True}))
     fresh = type(provider)()
     assert not fresh.is_available()
-    with pytest.raises(ValueError, match="branch"):
+    with pytest.raises(ValueError, match=field):
         fresh.initialize("next", hermes_home=str(home))
     assert not server.calls
 
