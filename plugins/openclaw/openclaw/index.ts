@@ -288,6 +288,7 @@ function readObserveMessages(
     const content = readString(message, "content", {
       required: true,
       label: "messages[].content",
+      preserveWhitespace: true,
     })!;
     return { role, content };
   });
@@ -709,6 +710,7 @@ const plugin = {
             const content = readString(params, "content", {
               required: true,
               label: "content",
+              preserveWhitespace: true,
             })!;
             const memoryType = readMemoryType(params, "memoryType") ?? "semantic";
             const trustTier = readTrustTier(params, "trustTier");
@@ -907,6 +909,7 @@ const plugin = {
             const newContent = readString(params, "newContent", {
               required: true,
               label: "newContent",
+              preserveWhitespace: true,
             })!;
             const reason = readString(params, "reason") ?? "";
             const userId = resolveUserId(config, ctx, readString(params, "userId"));
