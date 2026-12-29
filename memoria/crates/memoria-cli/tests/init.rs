@@ -1,11 +1,17 @@
-#[cfg(not(feature = "local-embedding"))]
+#![cfg(not(feature = "local-embedding"))]
+
+use std::process::Command;
+
+fn memoria(project: &std::path::Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_memoria"));
+    command.current_dir(project).env("HOME", project);
+    command
+}
+
 #[test]
 fn init_embedding_hint_can_be_rerun_for_all_selected_tools() {
-    use std::process::Command;
-
     let project = tempfile::tempdir().unwrap();
-    let first = Command::new(env!("CARGO_BIN_EXE_memoria"))
-        .current_dir(project.path())
+    let first = memoria(project.path())
         .args(["init", "--tool", "kiro", "--tool", "cursor"])
         .output()
         .unwrap();
@@ -16,8 +22,7 @@ fn init_embedding_hint_can_be_rerun_for_all_selected_tools() {
         .find_map(|line| line.trim().strip_prefix("or re-run with: memoria "))
         .expect("missing embedding setup command");
 
-    let rerun = Command::new(env!("CARGO_BIN_EXE_memoria"))
-        .current_dir(project.path())
+    let rerun = memoria(project.path())
         .args(args.split_whitespace())
         .output()
         .unwrap();
@@ -29,5 +34,36 @@ fn init_embedding_hint_can_be_rerun_for_all_selected_tools() {
             config["mcpServers"]["memoria"]["env"]["EMBEDDING_PROVIDER"], "openai",
             "{path}"
         );
+    }
+}
+
+#[test]
+fn init_recommends_editing_in_place_when_rerunning_would_change_config() {
+    for (dir, tool, options) in [
+        ("other project", "cursor", &[][..]),
+        (".", "codex", &[]),
+        (".", "cursor", &["--embedding-model", "custom model"]),
+        (".", "cursor", &["--embedding-dim", "384"]),
+        (
+            ".",
+            "cursor",
+            &["--embedding-base-url", "http://127.0.0.1:9"],
+        ),
+        (".", "cursor", &["--embedding-api-key", "placeholder"]),
+        (".", "cursor", &["--db-url", "mysql://127.0.0.1:6001/test"]),
+        (".", "cursor", &["--user", "example"]),
+    ] {
+        let project = tempfile::tempdir().unwrap();
+        let output = memoria(project.path())
+            .args(["--dir", dir, "init", "--tool", "kiro", "--tool", tool])
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(!stdout.contains("memoria init "), "{stdout}");
+        assert!(!stdout.contains("placeholder"), "{stdout}");
+        assert!(stdout.contains("EMBEDDING_PROVIDER"), "{stdout}");
+        assert!(stdout.contains("EMBEDDING_API_KEY"), "{stdout}");
     }
 }

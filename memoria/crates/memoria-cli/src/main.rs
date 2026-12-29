@@ -2734,12 +2734,29 @@ fn cmd_init(
             #[cfg(feature = "local-embedding")]
             println!("\n💡 No --embedding-provider specified. Using local embedding (all-MiniLM-L6-v2, dim=384).\n   Model will be downloaded on first query (~30MB to ~/.cache/fastembed/).");
             #[cfg(not(feature = "local-embedding"))]
-            println!(
-                "\n⚠️  No --embedding-provider specified and this binary was built WITHOUT local-embedding.\n   Edit the env block in the generated mcp.json to configure an embedding service,\n   or re-run with: memoria init {} --embedding-provider openai --embedding-api-key sk-...",
-                tools.iter().map(|tool| format!("--tool {tool}")).collect::<Vec<_>>().join(" ")
-            );
+            {
+                println!("\n⚠️  No --embedding-provider specified and this binary was built WITHOUT local-embedding.\n   In each generated Memoria MCP env block, fill in EMBEDDING_PROVIDER and EMBEDDING_API_KEY if missing.");
+                // A bare re-run drops custom settings and can duplicate the Codex TOML env table.
+                if !tools.iter().any(|tool| matches!(tool, ToolName::Codex))
+                    && db_url.is_none()
+                    && user == "default"
+                    && embedding_model.is_none()
+                    && embedding_dim.is_none()
+                    && embedding_api_key.is_none()
+                    && embedding_base_url.is_none()
+                    && std::fs::canonicalize(".").is_ok_and(|cwd| cwd == project_dir)
+                {
+                    let flags = tools
+                        .iter()
+                        .map(|tool| format!("--tool {tool}"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    println!("   or re-run with: memoria init {flags} --embedding-provider openai --embedding-api-key sk-...");
+                }
+                println!("   Check EMBEDDING_BASE_URL, EMBEDDING_MODEL and EMBEDDING_DIM against your service settings.");
+            }
         }
-        println!("\n📝 Generated config includes all environment variables (empty = not configured).\n   Edit the env block in the mcp.json file to fill in your values.");
+        println!("\n📝 Generated config includes all environment variables (empty = not configured).\n   Edit the env block in each generated MCP config to fill in your values.");
     }
 
     println!("\n📄 Steering rules teach your AI tool how to use memory effectively.\n   They are written alongside the MCP config and versioned with the binary.\n   After upgrading Memoria, run: memoria rules --force");
