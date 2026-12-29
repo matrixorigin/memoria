@@ -62,7 +62,7 @@ def _observe_path(payload: dict) -> str:
 
 
 def _reports_failure(receipt: dict) -> bool:
-    # Ordinary memory receipts omit success. An explicit failure overrides any returned IDs.
+    # Normal responses may omit success. Explicit failures take precedence over returned data.
     return (
         receipt.get("success") is False or receipt.get("ok") is False or bool(receipt.get("error"))
     )
@@ -672,6 +672,8 @@ class MemoriaMemoryProvider(MemoryProvider):
                     if exc.code != "response_too_large" or params["limit"] == 1:
                         raise
                     page = self._read.request("GET", "/v1/memories", params={**params, "limit": 1})
+                if isinstance(page, dict) and _reports_failure(page):
+                    raise APIError("invalid_response")
                 result = page.get("items") if isinstance(page, dict) else None
                 if not isinstance(result, list) or any(
                     not isinstance(r, dict) or r.get("subject_id") != self._subject for r in result

@@ -436,6 +436,55 @@ def test_profile_pages_after_output_budget_truncation(factory):
     assert second["result"]["items"][0]["memory_id"] == rows[1]["memory_id"]
 
 
+@pytest.mark.parametrize(
+    "failure", [{"success": False}, {"ok": False}, {"success": True, "error": "read failed"}]
+)
+def test_profile_rejects_failed_page_even_with_matching_items(factory, failure):
+    make, server = factory
+    p = make()
+    row = {"subject_id": p._subject, "memory_id": "a" * 32, "content": "stale"}
+    page = {"items": [row], "next_cursor": "b" * 32, **failure}
+    server.profile_handler = lambda r: httpx.Response(200, json=page)
+
+    assert call(p, "profile") == {
+        "success": False,
+        "error": "invalid_response",
+        "result_unknown": False,
+        "retry_automatically": False,
+    }
+    assert len(server.calls) == 1
+
+
+def test_profile_rejects_failed_empty_page_after_size_retry(factory):
+    make, server = factory
+    p = make()
+
+    def profile(request):
+        if request.url.params["limit"] != "1":
+            return httpx.Response(200, content=b"x" * (1024 * 1024 + 1))
+        return httpx.Response(200, json={"ok": False, "items": [], "next_cursor": None})
+
+    server.profile_handler = profile
+    response = call(p, "profile", limit=2)
+    assert response["success"] is False
+    assert response["error"] == "invalid_response"
+    assert [params["limit"] for _, _, _, params in server.calls] == ["2", "1"]
+
+
+def test_profile_allows_failure_fields_in_item_metadata(factory):
+    make, server = factory
+    p = make()
+    row = {
+        "subject_id": p._subject,
+        "memory_id": "a" * 32,
+        "content": "current",
+        "extra_metadata": {"ok": False, "error": "past event"},
+    }
+    page = {"items": [row], "next_cursor": "b" * 32}
+    server.profile_handler = lambda r: httpx.Response(200, json={**page, "ok": True, "error": None})
+    assert call(p, "profile") == {"success": True, "result": page}
+
+
 def test_profile_reduces_oversized_http_page_without_losing_position(factory):
     make, server = factory
     p = make(branch="notes")
