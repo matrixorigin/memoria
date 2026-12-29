@@ -100,6 +100,30 @@ def test_long_wait_surfaces_original_failure(httpx_mock, invoke, value):
     assert len(httpx_mock.get_requests()) == 1
 
 
+@pytest.mark.parametrize(("seconds", "retry"), [(1, True), (2, True), (3, False)])
+def test_late_retry_after_with_backoff_longer_than_timeout(httpx_mock, invoke, seconds, retry):
+    call, delays = invoke
+    # The third retry already waits 2s. All three hints exceed the request
+    # timeout, but only the 3s hint would extend that wait.
+    httpx_mock.add_response(status_code=502)
+    httpx_mock.add_response(status_code=502)
+    httpx_mock.add_response(
+        status_code=503, headers={"Retry-After": str(seconds)}, json={"detail": "maintenance"}
+    )
+    httpx_mock.add_response(json={"branches": [{"name": "main"}]}, is_optional=not retry)
+
+    if retry:
+        assert call(timeout=0.75, max_retries=3)[0].name == "main"
+        assert delays == [0.5, 1.0, 2.0]
+        assert len(httpx_mock.get_requests()) == 4
+    else:
+        with pytest.raises(MemoriaServerError, match="maintenance") as exc:
+            call(timeout=0.75, max_retries=3)
+        assert exc.value.status_code == 503
+        assert delays == [0.5, 1.0]
+        assert len(httpx_mock.get_requests()) == 3
+
+
 @pytest.mark.parametrize("options", [{"write": True}, {"max_retries": 0}])
 def test_header_does_not_enable_retries(httpx_mock, invoke, options):
     call, delays = invoke
