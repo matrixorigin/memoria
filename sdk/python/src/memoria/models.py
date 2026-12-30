@@ -55,6 +55,9 @@ def _parse_dt(value: object) -> datetime | None:
         # RFC 3339 permits lower-case t and z as well as T and Z.
         if normalized.endswith(("Z", "z")):
             normalized = normalized[:-1] + "+00:00"
+        # fromisoformat silently carries invalid offset minutes into hours.
+        if re.search(r"[+-][0-9]{2}:?[6-9][0-9]\Z", normalized):
+            return None
         dt = datetime.fromisoformat(normalized)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
