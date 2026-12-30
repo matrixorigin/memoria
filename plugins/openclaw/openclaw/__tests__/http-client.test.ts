@@ -253,6 +253,8 @@ describe("Group 3: Cloud API Communication", () => {
         for (const response of [
           [item], { results: [item] }, { items: [item] },
           { results: [item], ok: true },
+          { results: [item], partial: true, has_more: true },
+          { items: [item], next_cursor: "more" },
           { results: [item], success: true, error: null }, { items: [item], error: "" },
         ]) {
           fetchMock.respondWith(200, response);

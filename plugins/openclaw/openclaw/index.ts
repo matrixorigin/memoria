@@ -1005,6 +1005,7 @@ const plugin = {
               userId,
               query: query!,
               topK: 5,
+              requireComplete: true,
             });
 
             if (candidates.length === 0) {
