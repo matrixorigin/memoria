@@ -379,8 +379,9 @@ def _validate_fulltext_search(
             f"fulltext_search: query must not exceed {_FULLTEXT_QUERY_MAX_BYTES} bytes"
         )
     # Python isalnum misses cased symbols such as ⓐ that Rust treats as alphabetic.
-    # Keep forwarding non-ASCII queries with underscores to the server.
-    if (query.isascii() or "_" not in query) and not any(
+    # Leave ambiguous Unicode terms to the server, but non-ASCII whitespace
+    # cannot turn an underscore-only separator into a searchable term.
+    if ("_" not in query or all(c.isascii() or c.isspace() for c in query)) and not any(
         char.isalnum() or char.islower() or char.isupper() for char in query
     ):
         raise MemoriaValidationError(

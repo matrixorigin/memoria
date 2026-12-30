@@ -93,7 +93,13 @@ async def test_retrieve_happy_path(httpx_mock: HTTPXMock, client: AsyncMemoriaCl
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("query", ["MatrixOne", "ⓐ", "Ⓑ", "ⓐ + Ⓑ"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MatrixOne", "ⓐ", "Ⓑ", "ⓐ + Ⓑ",
+        "_\u3000文_", "_\u00a0ⓐ_", "_\u00a07_",
+    ],
+)
 async def test_fulltext_search(
     httpx_mock: HTTPXMock, client: AsyncMemoriaClient, query: str
 ) -> None:
@@ -111,7 +117,12 @@ async def test_fulltext_search(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("query", ["____", " ___ !@ ", "！？"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "____", " ___ !@ ", "！？", "___\u00a0___", "\u3000___ !@ ",
+    ],
+)
 async def test_fulltext_search_rejects_empty_token_query(
     httpx_mock: HTTPXMock, client: AsyncMemoriaClient, query: str
 ) -> None:
