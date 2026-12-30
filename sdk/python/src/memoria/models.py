@@ -195,7 +195,7 @@ class RetrieveResult:
     explain: dict[str, Any] | None = None
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> RetrieveResult:
+    def from_dict(cls, d: dict[str, Any] | list[dict[str, Any]]) -> RetrieveResult:
         # REST returns either a plain array or {"results": [...], "explain": {...}}
         if isinstance(d, list):
             return cls(items=[Memory.from_dict(m) for m in d])
