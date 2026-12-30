@@ -262,6 +262,9 @@ class Snapshot:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Snapshot:
         d = _require_object(d, "snapshot")
+        name = d.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise MemoriaResponseError("Invalid snapshot response: expected a non-blank name")
         count = d.get("memory_count")
         if count is not None and (
             isinstance(count, bool) or not isinstance(count, int) or not 0 <= count < 2**63
@@ -271,7 +274,7 @@ class Snapshot:
         if description is not None and not isinstance(description, str):
             raise MemoriaResponseError("snapshot description must be a string or null")
         return cls(
-            name=d["name"],
+            name=name,
             created_at=_parse_dt(d.get("created_at")),
             description=description,
             memory_count=count,
