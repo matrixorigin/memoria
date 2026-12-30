@@ -3472,7 +3472,9 @@ fn main() -> Result<()> {
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("memoria {}", VERSION);
+            if e.use_stderr() {
+                eprintln!("memoria {}", VERSION);
+            }
             e.exit();
         }
     };
