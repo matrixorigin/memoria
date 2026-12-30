@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from ..exceptions import MemoriaConnectionError, MemoriaResponseError, MemoriaValidationError
-from ..models import ApplyResult, Branch, _require_object
+from ..models import ApplyResult, Branch, _require_memory_result, _require_object
 
 if TYPE_CHECKING:
     from .._http import _HttpTransport
@@ -165,6 +165,7 @@ def _apply_body(
 
 def _parse_branch_list(data: Any) -> list[Branch]:
     if isinstance(data, dict):
+        _require_memory_result(data, "branch list")
         if "branches" not in data:
             raise MemoriaResponseError("Invalid branch list: missing branches field")
         data = data["branches"]

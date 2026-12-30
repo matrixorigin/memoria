@@ -118,3 +118,26 @@ async def test_async_empty_requested_branch_name_still_rejected(
     with pytest.raises(MemoriaValidationError, match="name"):
         await getattr(async_client.branches, operation)("")
     assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"success": False, "branches": []},
+        {"ok": False, "branches": [{"name": "partial"}]},
+        {"error": "listing failed", "branches": None},
+    ],
+)
+def test_branch_list_rejects_failed_reads(sync_client, httpx_mock, payload):
+    httpx_mock.add_response(json=payload)
+    with pytest.raises(MemoriaResponseError, match="branch list"):
+        sync_client.branches.list()
+    assert len(httpx_mock.get_requests()) == 1
+
+
+async def test_async_branch_list_distinguishes_failure_from_empty(async_client, httpx_mock):
+    httpx_mock.add_response(json={"ok": False, "branches": []})
+    with pytest.raises(MemoriaResponseError, match="branch list"):
+        await async_client.branches.list()
+    httpx_mock.add_response(json={"ok": True, "error": None, "branches": []})
+    assert await async_client.branches.list() == []
