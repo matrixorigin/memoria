@@ -11,6 +11,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .exceptions import MemoriaResponseError
@@ -116,8 +117,13 @@ class Memory:
         if isinstance(raw_confidence, bool):
             raise MemoriaResponseError(error)
         try:
+            # Legacy text can round to 1.0 or -0.0 before a float range check.
+            if isinstance(raw_confidence, str):
+                exact = Decimal(raw_confidence)
+                if not exact.is_finite() or not 0 <= exact <= 1:
+                    raise MemoriaResponseError(error)
             confidence = float(raw_confidence)
-        except (TypeError, ValueError, OverflowError) as exc:
+        except (TypeError, ValueError, OverflowError, InvalidOperation) as exc:
             raise MemoriaResponseError(error) from exc
         if not 0 <= confidence <= 1:
             raise MemoriaResponseError(error)
