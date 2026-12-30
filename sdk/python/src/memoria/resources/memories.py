@@ -121,6 +121,11 @@ def _list_params(limit: int, cursor: str | None, **filters: str | None) -> dict[
     for name, value in filters.items():
         if value is not None and (not isinstance(value, str) or not value.strip()):
             raise MemoriaValidationError(f"list: {name} must be a non-empty string when provided")
+    # HTTPX calls str() on query parameters. For a str-backed Enum this can
+    # send the member name instead of the stored memory type.
+    memory_type = filters.get("memory_type")
+    if memory_type is not None:
+        filters["memory_type"] = str.__str__(memory_type)
     return _strip_none({"limit": limit, "cursor": cursor, **filters})
 
 
