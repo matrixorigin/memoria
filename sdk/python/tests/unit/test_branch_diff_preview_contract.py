@@ -2,6 +2,8 @@
 
 import pytest
 
+from memoria import MemoriaResponseError
+
 
 @pytest.fixture
 def classified_preview():
@@ -72,4 +74,29 @@ async def test_classified_branch_preview_preserves_lossless_read_contract(
     assert request.url.path == "/v1/branches/experiment/diff-items"
     assert dict(request.url.params) == ({} if limit is None else {"limit": str(limit)})
     assert request.content == b""
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    "category, malformed",
+    [
+        ("conflicts", None),
+        ("added", 3),
+        ("updated", {"memory_id": "single"}),
+        ("removed", "none"),
+        ("behind_main", [{"memory_id": "valid"}, None]),
+    ],
+)
+async def test_diff_items_rejects_malformed_categories(
+    sync_client, async_client, httpx_mock, classified_preview, use_async, category, malformed
+):
+    classified_preview[category] = malformed
+    httpx_mock.add_response(json=classified_preview)
+
+    with pytest.raises(MemoriaResponseError, match=category):
+        if use_async:
+            await async_client.branches.diff_items("experiment")
+        else:
+            sync_client.branches.diff_items("experiment")
     assert len(httpx_mock.get_requests()) == 1

@@ -83,6 +83,21 @@ def _branch_path(name: str, suffix: str = "") -> str:
     return f"/v1/branches/{encoded}{suffix}"
 
 
+def _parse_diff_items(data: Any) -> dict[str, Any]:
+    preview = _require_object(data, "branch diff-items")
+    # Older responses may omit categories. A present category contains rows,
+    # never a summary count or null standing in for an empty array.
+    for category in ("added", "updated", "removed", "conflicts", "behind_main"):
+        if category not in preview:
+            continue
+        rows = preview[category]
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise MemoriaResponseError(
+                f"Invalid branch diff-items response: {category} must be an array of objects"
+            )
+    return preview
+
+
 def _diff_items_params(limit: int | None, cursor: str | None) -> dict[str, Any]:
     # The REST endpoint only accepts a per-category limit. Sending a cursor
     # would silently retrieve the same bounded preview, not the requested page.
@@ -207,7 +222,7 @@ class BranchesResource:
         """Return a bounded per-category diff; cursor pagination is not supported."""
         params = _diff_items_params(limit, cursor)
         data = self._client._request("GET", _branch_path(name, "/diff-items"), params=params)
-        return _require_object(data, "branch diff-items")
+        return _parse_diff_items(data)
 
     def merge(self, name: str, *, strategy: str = "accept") -> None:
         self._client._request("POST", _branch_path(name, "/merge"), json={"strategy": strategy})
@@ -289,7 +304,7 @@ class AsyncBranchesResource:
         """Return a bounded per-category diff; cursor pagination is not supported."""
         params = _diff_items_params(limit, cursor)
         data = await self._client._arequest("GET", _branch_path(name, "/diff-items"), params=params)
-        return _require_object(data, "branch diff-items")
+        return _parse_diff_items(data)
 
     async def merge(self, name: str, *, strategy: str = "accept") -> None:
         await self._client._arequest(
