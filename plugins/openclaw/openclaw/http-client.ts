@@ -184,6 +184,9 @@ export class MemoriaHttpTransport {
         : `limit=${pageSize}`;
       const data = await this.get(`/v1/memories?${query}${typeFilter}${sessionFilter}`);
       const rec = this.asRecord(data);
+      if (rec?.success === false || rec?.ok === false || rec?.error) {
+        throw new Error("Invalid Memoria API list page: server reported failure");
+      }
       const pageItems = Array.isArray(rec?.items) ? rec!.items : Array.isArray(data) ? data : null;
       if (pageItems === null) {
         throw new Error("Invalid Memoria API list page: expected an items array");
