@@ -618,8 +618,8 @@ export class MemoriaClient {
   }
 
   async profile(userId: string): Promise<MemoriaProfileResponse> {
-    const text = await this.callToolText(userId, "memory_profile", {});
-    const profile = text === "No profile memories found." ? null : text;
+    // The text tool's empty-profile message can itself be valid profile content.
+    const profile = await this.getSession(userId).getProfile();
     return {
       user_id: userId,
       profile,
