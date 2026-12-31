@@ -678,7 +678,9 @@ class MemoriesResource:
             trust_tier=trust_tier,
             branch=branch,
         )
-        data = self._client._request("GET", "/v1/memories", params=params)
+        data = self._client._request(
+            "GET", "/v1/memories", params=params, reject_empty_json=True
+        )
         return _parse_memory_page(data, cursor)
 
     def query(
@@ -717,7 +719,7 @@ class MemoriesResource:
             }
         )
         data = self._client._request(
-            "POST", "/v1/memories/query", json=body, idempotent=True
+            "POST", "/v1/memories/query", json=body, idempotent=True, reject_empty_json=True
         )
         return _parse_memory_page(data, cursor)
 
@@ -1008,7 +1010,9 @@ class AsyncMemoriesResource:
             trust_tier=trust_tier,
             branch=branch,
         )
-        data = await self._client._arequest("GET", "/v1/memories", params=params)
+        data = await self._client._arequest(
+            "GET", "/v1/memories", params=params, reject_empty_json=True
+        )
         return _parse_memory_page(data, cursor)
 
     async def query(
@@ -1047,7 +1051,7 @@ class AsyncMemoriesResource:
             }
         )
         data = await self._client._arequest(
-            "POST", "/v1/memories/query", json=body, idempotent=True
+            "POST", "/v1/memories/query", json=body, idempotent=True, reject_empty_json=True
         )
         return _parse_memory_page(data, cursor)
 
