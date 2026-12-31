@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import operator
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -87,7 +88,11 @@ def _snapshot_list_params(
     for name, value in (("limit", limit), ("offset", offset)):
         if isinstance(value, bool) or not isinstance(value, int) or not -2**63 <= value < 2**63:
             raise MemoriaValidationError(f"snapshot list: {name} must be a signed 64-bit integer")
-    params: dict[str, int | bool] = {"limit": limit, "offset": offset}
+    # HTTPX calls str() on query values. Integer enums can display a name instead of digits.
+    params: dict[str, int | bool] = {
+        "limit": operator.index(limit),
+        "offset": operator.index(offset),
+    }
     for name, flag in (
         ("include_safety", include_safety),
         ("resolve_memory_counts", resolve_memory_counts),
