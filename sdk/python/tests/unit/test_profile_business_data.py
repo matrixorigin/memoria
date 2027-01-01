@@ -2,7 +2,7 @@
 
 import pytest
 
-from memoria import AsyncMemoriaClient, MemoriaClient
+from memoria import AsyncMemoriaClient, MemoriaClient, MemoriaResponseError, Profile
 
 BASE_URL = "https://memoria.invalid"
 PROFILE_URL = f"{BASE_URL}/v1/profiles/me"
@@ -31,6 +31,28 @@ PROFILE_CASES = [
     ),
     pytest.param("", {}, id="statistics-unavailable"),
 ]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"success": False},
+        {"ok": False},
+        {"success": True, "ok": False},
+        {"error": {"message": "profile unavailable"}},
+    ],
+)
+def test_profile_from_dict_rejects_failed_lookup_with_stale_data(failure):
+    payload = {"user_id": "demo", "profile": "Old notes", "stats": {"total": 2}, **failure}
+    with pytest.raises(MemoriaResponseError, match="Invalid profile response"):
+        Profile.from_dict(payload)
+
+
+@pytest.mark.parametrize("text", ["", "  周报\n第二行  "])
+def test_profile_from_dict_preserves_text_and_nested_stats(text):
+    stats = {"total": 0, "ok": False, "error": "metric unavailable"}
+    payload = {"user_id": "demo", "profile": text, "stats": stats, "error": None}
+    assert Profile.from_dict(payload) == Profile(user_id="demo", profile=text, stats=stats)
 
 
 def prepare_response(httpx_mock, profile_text, stats):
