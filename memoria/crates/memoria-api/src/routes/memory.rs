@@ -147,7 +147,13 @@ pub async fn list_memories(
     auth: AuthUser,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<ListResponse> {
-    let limit = q.limit.clamp(1, 500);
+    if !(1..=500).contains(&q.limit) {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "limit must be between 1 and 500".to_string(),
+        ));
+    }
+    let limit = q.limit;
     // Cursor is a memory_id; validate it looks like a hex string
     let cursor = q
         .cursor
@@ -426,7 +432,7 @@ pub async fn retrieve(
 ) -> ApiResult<serde_json::Value> {
     req.validate()
         .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err))?;
-    let top_k = req.top_k.clamp(1, 100);
+    let top_k = req.top_k;
     let level = memoria_service::ExplainLevel::from_str_or_bool(&req.explain);
     let retrieve_options = req
         .retrieve_options()
@@ -473,7 +479,7 @@ pub async fn search(
 ) -> ApiResult<serde_json::Value> {
     req.validate()
         .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err))?;
-    let top_k = req.top_k.clamp(1, 100);
+    let top_k = req.top_k;
     let level = memoria_service::ExplainLevel::from_str_or_bool(&req.explain);
     let retrieve_options = req
         .retrieve_options()
