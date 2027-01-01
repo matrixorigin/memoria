@@ -835,7 +835,29 @@ impl RemoteClient {
                     .send()
                     .await?;
                 let body = Self::parse_response(r).await?;
-                Ok(Self::mcp_json(&body))
+                // Same text as embedded mode.
+                let snaps = body["snapshots"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                if snaps.is_empty() {
+                    return Ok(Self::mcp_text("No snapshots found."));
+                }
+                let text = snaps
+                    .iter()
+                    .map(|s| {
+                        let ts = s["timestamp"].as_str().unwrap_or_default();
+                        let ts = chrono::DateTime::parse_from_rfc3339(ts)
+                            .map(|t| t.naive_utc().to_string())
+                            .unwrap_or_else(|_| ts.to_string());
+                        format!("{} ({ts})", s["name"].as_str().unwrap_or_default())
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let total = body["total"].as_u64().unwrap_or(snaps.len() as u64);
+                Ok(Self::mcp_text(&format!(
+                    "Snapshots ({total} total):\n{text}"
+                )))
             }
 
             "memory_snapshot_delete" => {
@@ -893,7 +915,15 @@ impl RemoteClient {
             "memory_branches" => {
                 let r = self.client.get(self.url("/v1/branches")).send().await?;
                 let body = Self::parse_response(r).await?;
-                Ok(Self::mcp_json(&body))
+                // Same text as embedded mode.
+                let branches = body["branches"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                if branches.iter().all(|b| b["name"] == "main") {
+                    return Ok(Self::mcp_text("No branches. On main."));
+                }
+                Ok(Self::mcp_text(body["result"].as_str().unwrap_or_default()))
             }
 
             "memory_checkout" => {
