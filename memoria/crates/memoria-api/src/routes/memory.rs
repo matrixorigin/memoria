@@ -551,6 +551,12 @@ pub async fn correct_memory(
     Path(id): Path<String>,
     Json(req): Json<CorrectRequest>,
 ) -> ApiResult<MemoryResponse> {
+    if req.new_content.trim().is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "new_content must not be empty".to_string(),
+        ));
+    }
     let effective_user_id = if auth.is_master {
         find_memory_any_user(&state, &id, branch_param(req.branch.as_deref()))
             .await?
@@ -586,6 +592,12 @@ pub async fn correct_by_query(
     auth: AuthUser,
     Json(req): Json<CorrectByQueryRequest>,
 ) -> ApiResult<MemoryResponse> {
+    if req.new_content.trim().is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "new_content must not be empty".to_string(),
+        ));
+    }
     req.validate()
         .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err))?;
     let retrieve_options = req
