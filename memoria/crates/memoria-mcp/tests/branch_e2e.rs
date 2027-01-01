@@ -11,6 +11,7 @@ use memoria_embedding::MockEmbedder;
 ///      cargo test -p memoria-mcp --test branch_e2e -- --test-threads=1 --nocapture
 mod support;
 
+use chrono::{Duration, Utc};
 use memoria_git::GitForDataService;
 use memoria_service::MemoryService;
 use serde_json::{json, Value};
@@ -1586,6 +1587,12 @@ async fn test_duplicate_branch_name_rejected() {
     println!("✅ deleted name reuse allowed: {}", text(&r2));
 }
 
+fn branch_timestamp(offset: Duration) -> String {
+    (Utc::now() + offset)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
 // ── 8. from_snapshot + from_timestamp mutual exclusion ───────────────────────
 
 #[tokio::test]
@@ -1593,7 +1600,11 @@ async fn test_branch_from_snapshot_and_timestamp_exclusive() {
     let (svc, git, uid, _ctx) = setup().await;
     let r = gc(
         "memory_branch",
-        json!({"name": "x", "from_snapshot": "snap1", "from_timestamp": "2026-01-01 00:00:00"}),
+        json!({
+            "name": "x",
+            "from_snapshot": "snap1",
+            "from_timestamp": branch_timestamp(Duration::minutes(-1))
+        }),
         &git,
         &svc,
         &uid,
@@ -1610,7 +1621,7 @@ async fn test_branch_from_timestamp_future_rejected() {
     let (svc, git, uid, _ctx) = setup().await;
     let r = gc(
         "memory_branch",
-        json!({"name": bname("fut"), "from_timestamp": "2099-01-01 00:00:00"}),
+        json!({"name": bname("fut"), "from_timestamp": branch_timestamp(Duration::hours(1))}),
         &git,
         &svc,
         &uid,
@@ -1627,7 +1638,7 @@ async fn test_branch_from_timestamp_too_old_rejected() {
     let (svc, git, uid, _ctx) = setup().await;
     let r = gc(
         "memory_branch",
-        json!({"name": bname("old"), "from_timestamp": "2020-01-01 00:00:00"}),
+        json!({"name": bname("old"), "from_timestamp": branch_timestamp(Duration::minutes(-31))}),
         &git,
         &svc,
         &uid,

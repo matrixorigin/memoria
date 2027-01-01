@@ -973,40 +973,33 @@ async fn test_snapshot_delete_is_scoped_to_owner() {
 #[serial]
 async fn test_snapshot_delete_older_than() {
     let (svc, git, uid, db_name, _ctx) = setup().await;
-    let s1 = snap("old1");
-    let s2 = snap("old2");
-    let s3 = snap("keep");
+    let names = [snap("old1"), snap("old2"), snap("old3")];
+    for name in &names {
+        let r = git_call("memory_snapshot", json!({"name": name}), &git, &svc, &uid).await;
+        assert!(text(&r).contains("created"), "got: {}", text(&r));
+    }
 
-    git_call("memory_snapshot", json!({"name": s1}), &git, &svc, &uid).await;
-    git_call("memory_snapshot", json!({"name": s2}), &git, &svc, &uid).await;
-    git_call("memory_snapshot", json!({"name": s3}), &git, &svc, &uid).await;
-
-    // Delete snapshots older than far future — should delete all 3
+    // The cutoff is midnight. Keep it at least a full day past all three snapshots.
+    let cutoff = (chrono::Utc::now() + chrono::Duration::days(2)).date_naive();
     let r = git_call(
         "memory_snapshot_delete",
-        json!({"older_than": "2099-01-01"}),
+        json!({"older_than": cutoff}),
         &git,
         &svc,
         &uid,
     )
     .await;
     let t = text(&r);
-    assert!(
-        t.contains("3") || {
-            // count may include other test snapshots — just verify our 3 are gone
-            let snaps = git.list_snapshots().await.unwrap();
-            !snaps
-                .iter()
-                .any(|s| s.snapshot_name == internal_snapshot_name(&db_name, &s1))
-                && !snaps
-                    .iter()
-                    .any(|s| s.snapshot_name == internal_snapshot_name(&db_name, &s2))
-                && !snaps
-                    .iter()
-                    .any(|s| s.snapshot_name == internal_snapshot_name(&db_name, &s3))
-        },
-        "expected all 3 deleted, got: {t}"
-    );
+    let user_git = git_for_user(&svc, &uid).await;
+    let remaining = user_git.list_snapshots().await.unwrap();
+    for name in &names {
+        let internal = internal_snapshot_name(&db_name, name);
+        assert!(t.contains(name), "missing {name} in deletion result: {t}");
+        assert!(
+            !remaining.iter().any(|s| s.snapshot_name == internal),
+            "{name} should have been deleted before {cutoff}"
+        );
+    }
     println!("✅ older_than delete: {t}");
 
     // Invalid date format → error
