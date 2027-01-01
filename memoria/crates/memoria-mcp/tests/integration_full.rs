@@ -8,7 +8,7 @@
 ///      cargo test -p memoria-mcp --test integration_full -- --test-threads=1 --nocapture
 mod support;
 
-use chrono::Utc;
+use chrono::{NaiveDateTime, SubsecRound, Utc};
 use memoria_git::GitForDataService;
 use memoria_service::MemoryService;
 use serde_json::{json, Value};
@@ -150,7 +150,8 @@ async fn test_full_stack_all_fields() {
     let mid_profile = extract_mid(text(&r));
     assert!(!mid_profile.is_empty(), "no memory_id in: {}", text(&r));
 
-    // Semantic memory
+    // Bound the original write at the same precision as the DATETIME(6) column.
+    let store_start = Utc::now().naive_utc().trunc_subsecs(6);
     let r = tc(
         "memory_store",
         json!({
@@ -161,6 +162,7 @@ async fn test_full_stack_all_fields() {
         &uid,
     )
     .await;
+    let store_end = Utc::now().naive_utc().trunc_subsecs(6);
     let mid_semantic = extract_mid(text(&r));
 
     // Procedural memory
@@ -470,16 +472,17 @@ async fn test_full_stack_all_fields() {
 
     // ── Phase 10: Timestamps are reasonable ──────────────────────────────────
 
-    let row = db_row(&pool, "mem_memories", &mid_semantic).await;
-    // observed_at and created_at should be after test start
-    let created_str = &row["created_at"];
-    assert!(!created_str.is_empty(), "created_at must not be empty");
-    // Just verify it's a valid datetime string
+    let created_at: NaiveDateTime =
+        sqlx::query_scalar("SELECT created_at FROM mem_memories WHERE memory_id = ?")
+            .bind(&mid_semantic)
+            .fetch_one(&pool)
+            .await
+            .expect("read semantic memory creation time after rollback");
     assert!(
-        created_str.contains("2026") || created_str.contains("2025"),
-        "created_at should be recent: {created_str}"
+        (store_start..=store_end).contains(&created_at),
+        "created_at {created_at} outside original UTC write window {store_start}..={store_end}"
     );
-    println!("✅ Phase 10: timestamps are valid: created_at={created_str}");
+    println!("✅ Phase 10: timestamps are valid: created_at={created_at}");
 
     // ── Cleanup ───────────────────────────────────────────────────────────────
     gc(
