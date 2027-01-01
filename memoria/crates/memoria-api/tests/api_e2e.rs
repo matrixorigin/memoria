@@ -1334,7 +1334,7 @@ async fn test_api_list_invalid_cursor() {
         "invalid cursor must not cause server error"
     );
 
-    // Cursor without '|' separator — not a valid timestamp, treated as no cursor
+    // Cursor without '|' separator — not a valid memory_id, rejected like POST /v1/memories/query
     let r = client
         .get(format!("{base}/v1/memories?limit=10&cursor=no-pipe-here"))
         .header("X-User-Id", &uid)
@@ -1343,8 +1343,8 @@ async fn test_api_list_invalid_cursor() {
         .unwrap();
     assert_eq!(
         r.status(),
-        200,
-        "non-timestamp cursor should be treated as no cursor"
+        422,
+        "non-memory_id cursor should be rejected"
     );
     println!("✅ list: invalid cursor handled gracefully");
 }
