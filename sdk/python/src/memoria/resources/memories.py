@@ -50,16 +50,26 @@ def _validate_write_branch(branch: object, *, operation: str | None = None) -> N
         )
 
 
-def _validate_batch_write_fields(items: list[dict[str, Any]], branch: str | None) -> None:
+def _validate_batch_write(items: list[dict[str, Any]], branch: str | None) -> int:
+    """Validate the batch before dispatch and return the expected receipt count."""
+    if not isinstance(items, (list, tuple)):
+        raise MemoriaValidationError("store_batch: items must be a list or tuple of dictionaries")
+    count = len(items)
+    if count > 100:
+        raise MemoriaValidationError("store_batch: items must not exceed 100")
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise MemoriaValidationError(f"store_batch: items[{index}] must be a dictionary")
+
     # Match the API's validate_batch_write_fields, including its field order.
     # A JSON null is equivalent to omission. Zero and empty strings are explicit.
     for field in ("idempotency_key", "observed_at", "initial_confidence"):
-        if any(isinstance(item, dict) and item.get(field) is not None for item in items):
+        if any(item.get(field) is not None for item in items):
             raise MemoriaValidationError(f"store_batch: {field} requires memories.store()")
     _validate_write_branch(branch)
     for item in items:
-        if isinstance(item, dict):
-            _validate_write_branch(item.get("branch"))
+        _validate_write_branch(item.get("branch"))
+    return count
 
 
 def _parse_memory_list(data: Any, expected_count: int) -> builtins.list[Memory]:
@@ -540,10 +550,7 @@ class MemoriesResource:
         branch: str | None = None,
         subject_id: str | None = None,
     ) -> list[Memory]:
-        expected_count = len(items)
-        if expected_count > 100:
-            raise MemoriaValidationError("store_batch: items must not exceed 100")
-        _validate_batch_write_fields(items, branch)
+        expected_count = _validate_batch_write(items, branch)
         # Server field name is "memories", not "items"
         body: dict[str, Any] = {"memories": items}
         if branch is not None:
@@ -870,10 +877,7 @@ class AsyncMemoriesResource:
         branch: str | None = None,
         subject_id: str | None = None,
     ) -> list[Memory]:
-        expected_count = len(items)
-        if expected_count > 100:
-            raise MemoriaValidationError("store_batch: items must not exceed 100")
-        _validate_batch_write_fields(items, branch)
+        expected_count = _validate_batch_write(items, branch)
         # Server field name is "memories", not "items"
         body: dict[str, Any] = {"memories": items}
         if branch is not None:
