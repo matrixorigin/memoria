@@ -89,10 +89,10 @@ Finds best match via semantic search, corrects it. Response includes `matched_me
 ### Bulk Purge: `POST /v1/memories/purge`
 
 ```json
-{ "memory_ids": ["id1"], "memory_types": ["working"], "before": "2026-01-01T00:00:00", "reason": "..." }
+{ "session_id": "session-123", "memory_types": ["working"], "reason": "..." }
 ```
 
-All fields optional. Auto-creates safety snapshot. Response: `{ "purged": N, "snapshot_name": "..." }`
+Provide at most one of `memory_ids`, `topic`, or `session_id`. `memory_types` can only be used together with `session_id`; sending `memory_types` without `session_id` returns `422 memory_types requires session_id`. Auto-creates safety snapshot. Response: `{ "purged": N, "snapshot_name": "..." }`
 
 ### Observe: `POST /v1/observe`
 
@@ -269,8 +269,10 @@ Per API key, sliding window. Key limits: store 300/min, retrieve 300/min, batch 
 
 ## Error Format
 
-```json
-{ "detail": "Error message" }
+Errors are returned as plain text (`content-type: text/plain; charset=utf-8`), not JSON. The response body is the error message, for example:
+
+```
+Invalid token
 ```
 
 Status codes: 400 (validation), 401 (auth), 403 (forbidden), 404 (not found), 409 (conflict), 429 (rate limit), 500 (internal).
