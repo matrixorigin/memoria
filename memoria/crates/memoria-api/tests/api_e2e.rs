@@ -1269,6 +1269,81 @@ async fn test_api_list_empty() {
     println!("✅ list: empty result");
 }
 
+// ── Parameter validation: top_k, limit, empty query (#894) ───────────────────
+
+#[tokio::test]
+async fn test_api_retrieve_search_list_reject_invalid_params() {
+    let (base, client, _server) = spawn_server().await;
+    let uid = uid();
+    let r = client
+        .post(format!("{base}/v1/memories"))
+        .header("X-User-Id", &uid)
+        .json(&json!({"content": "param validation memory", "memory_type": "semantic"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+
+    for path in ["retrieve", "search"] {
+        for (body, message) in [
+            (
+                json!({"query": "param", "top_k": 0}),
+                "top_k must be between 1 and 100",
+            ),
+            (
+                json!({"query": "param", "top_k": 1000}),
+                "top_k must be between 1 and 100",
+            ),
+            (json!({"query": "", "top_k": 5}), "query is required"),
+            (json!({"query": "   ", "top_k": 5}), "query is required"),
+        ] {
+            let r = client
+                .post(format!("{base}/v1/memories/{path}"))
+                .header("X-User-Id", &uid)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = r.status();
+            let text = r.text().await.unwrap();
+            assert_eq!(status, 422, "{path} {body}: {text}");
+            assert!(text.contains(message), "{path} {body}: {text}");
+        }
+        for top_k in [1, 100] {
+            let r = client
+                .post(format!("{base}/v1/memories/{path}"))
+                .header("X-User-Id", &uid)
+                .json(&json!({"query": "param", "top_k": top_k}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200, "{path} top_k={top_k} should be accepted");
+        }
+    }
+
+    for limit in [-1, 0, 501] {
+        let r = client
+            .get(format!("{base}/v1/memories?limit={limit}"))
+            .header("X-User-Id", &uid)
+            .send()
+            .await
+            .unwrap();
+        let status = r.status();
+        let text = r.text().await.unwrap();
+        assert_eq!(status, 422, "limit={limit}: {text}");
+        assert!(text.contains("limit must be between 1 and 500"), "{text}");
+    }
+    for limit in [1, 500] {
+        let r = client
+            .get(format!("{base}/v1/memories?limit={limit}"))
+            .header("X-User-Id", &uid)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "limit={limit} should be accepted");
+    }
+}
+
 // ── 2e. list: limit capped at 500 ────────────────────────────────────────────
 
 #[tokio::test]
@@ -11793,77 +11868,3 @@ async fn test_correct_content_length_by_query_is_422_without_write() {
     assert_correct_content_length(true).await;
 }
 
-// ── Parameter validation: top_k, limit, empty query (#894) ───────────────────
-
-#[tokio::test]
-async fn test_api_retrieve_search_list_reject_invalid_params() {
-    let (base, client, _server) = spawn_server().await;
-    let uid = uid();
-    let r = client
-        .post(format!("{base}/v1/memories"))
-        .header("X-User-Id", &uid)
-        .json(&json!({"content": "param validation memory", "memory_type": "semantic"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 201);
-
-    for path in ["retrieve", "search"] {
-        for (body, message) in [
-            (
-                json!({"query": "param", "top_k": 0}),
-                "top_k must be between 1 and 100",
-            ),
-            (
-                json!({"query": "param", "top_k": 1000}),
-                "top_k must be between 1 and 100",
-            ),
-            (json!({"query": "", "top_k": 5}), "query is required"),
-            (json!({"query": "   ", "top_k": 5}), "query is required"),
-        ] {
-            let r = client
-                .post(format!("{base}/v1/memories/{path}"))
-                .header("X-User-Id", &uid)
-                .json(&body)
-                .send()
-                .await
-                .unwrap();
-            let status = r.status();
-            let text = r.text().await.unwrap();
-            assert_eq!(status, 422, "{path} {body}: {text}");
-            assert!(text.contains(message), "{path} {body}: {text}");
-        }
-        for top_k in [1, 100] {
-            let r = client
-                .post(format!("{base}/v1/memories/{path}"))
-                .header("X-User-Id", &uid)
-                .json(&json!({"query": "param", "top_k": top_k}))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(r.status(), 200, "{path} top_k={top_k} should be accepted");
-        }
-    }
-
-    for limit in [-1, 0, 501] {
-        let r = client
-            .get(format!("{base}/v1/memories?limit={limit}"))
-            .header("X-User-Id", &uid)
-            .send()
-            .await
-            .unwrap();
-        let status = r.status();
-        let text = r.text().await.unwrap();
-        assert_eq!(status, 422, "limit={limit}: {text}");
-        assert!(text.contains("limit must be between 1 and 500"), "{text}");
-    }
-    for limit in [1, 500] {
-        let r = client
-            .get(format!("{base}/v1/memories?limit={limit}"))
-            .header("X-User-Id", &uid)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), 200, "limit={limit} should be accepted");
-    }
-}

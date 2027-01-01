@@ -147,13 +147,7 @@ pub async fn list_memories(
     auth: AuthUser,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<ListResponse> {
-    if !(1..=500).contains(&q.limit) {
-        return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "limit must be between 1 and 500".to_string(),
-        ));
-    }
-    let limit = q.limit;
+    let limit = q.limit.clamp(1, 500);
     // Cursor is a memory_id; validate it looks like a hex string
     let cursor = q
         .cursor
@@ -163,6 +157,12 @@ pub async fn list_memories(
         parse_trust_tier(tier).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     }
     let fetch_limit = limit + 1;
+    if limit != q.limit {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "limit must be between 1 and 500".to_string(),
+        ));
+    }
     let mut memories = state
         .service
         .list_active_paged_on_branch(
