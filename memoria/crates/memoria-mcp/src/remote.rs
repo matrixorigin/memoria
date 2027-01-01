@@ -836,23 +836,21 @@ impl RemoteClient {
                     .await?;
                 let body = Self::parse_response(r).await?;
                 // Same text as embedded mode.
-                let snaps = body["snapshots"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
+                let snaps = Self::require_array(&body, name, "snapshots")?;
                 if snaps.is_empty() {
                     return Ok(Self::mcp_text("No snapshots found."));
                 }
                 let text = snaps
                     .iter()
-                    .map(|s| {
+                    .map(|s| -> Result<String> {
+                        let display_name = Self::require_str(s, name, "name")?;
                         let ts = s["timestamp"].as_str().unwrap_or_default();
                         let ts = chrono::DateTime::parse_from_rfc3339(ts)
                             .map(|t| t.naive_utc().to_string())
                             .unwrap_or_else(|_| ts.to_string());
-                        format!("{} ({ts})", s["name"].as_str().unwrap_or_default())
+                        Ok(format!("{display_name} ({ts})"))
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<Result<Vec<_>>>()?
                     .join("\n");
                 let total = body["total"].as_u64().unwrap_or(snaps.len() as u64);
                 Ok(Self::mcp_text(&format!(
@@ -916,14 +914,17 @@ impl RemoteClient {
                 let r = self.client.get(self.url("/v1/branches")).send().await?;
                 let body = Self::parse_response(r).await?;
                 // Same text as embedded mode.
-                let branches = body["branches"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                if branches.iter().all(|b| b["name"] == "main") {
+                let branches = Self::require_array(&body, name, "branches")?;
+                let mut only_main = true;
+                for branch in branches {
+                    if Self::require_str(branch, name, "name")? != "main" {
+                        only_main = false;
+                    }
+                }
+                if only_main {
                     return Ok(Self::mcp_text("No branches. On main."));
                 }
-                Ok(Self::mcp_text(body["result"].as_str().unwrap_or_default()))
+                Ok(Self::mcp_text(Self::require_str(&body, name, "result")?))
             }
 
             "memory_checkout" => {
@@ -1375,6 +1376,52 @@ mod tests {
                 .as_str()
                 .unwrap_or("")
                 .to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_lists_distinguish_empty_pages_from_incomplete_responses() {
+        async fn list(path: &str, tool: &str, body: &'static str) -> Result<String, String> {
+            let (base, server) = stub(path, axum::http::StatusCode::OK, body).await;
+            let result = tool_text(&base, tool, json!({})).await;
+            server.abort();
+            result
+        }
+
+        let snapshots = |body| list("/v1/snapshots", "memory_snapshots", body);
+        let branches = |body| list("/v1/branches", "memory_branches", body);
+        assert_eq!(
+            snapshots(r#"{"snapshots":[],"total":3}"#).await.unwrap(),
+            "No snapshots found."
+        );
+        assert_eq!(
+            snapshots(r#"{"snapshots":[{"name":"one","timestamp":null}],"total":3}"#)
+                .await
+                .unwrap(),
+            "Snapshots (3 total):\none ()"
+        );
+        for body in [r#"{"branches":[]}"#, r#"{"branches":[{"name":"main"}]}"#] {
+            assert_eq!(branches(body).await.unwrap(), "No branches. On main.");
+        }
+        for body in ["{}", r#"{"snapshots":null}"#, r#"{"snapshots":[{}]}"#] {
+            let error = snapshots(body).await.expect_err(body);
+            assert!(
+                error.contains("incomplete memory_snapshots response"),
+                "{error}"
+            );
+        }
+        for body in [
+            "{}",
+            r#"{"branches":{}}"#,
+            r#"{"branches":[{}],"result":"Branches:"}"#,
+            r#"{"branches":[{"name":"topic"}]}"#,
+            r#"{"branches":[{"name":"topic"}],"result":""}"#,
+        ] {
+            let error = branches(body).await.expect_err(body);
+            assert!(
+                error.contains("incomplete memory_branches response"),
+                "{error}"
+            );
         }
     }
 
