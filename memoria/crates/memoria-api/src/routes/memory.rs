@@ -148,11 +148,14 @@ pub async fn list_memories(
     Query(q): Query<ListQuery>,
 ) -> ApiResult<ListResponse> {
     let limit = q.limit.clamp(1, 500);
-    // Cursor is a memory_id; validate it looks like a hex string
-    let cursor = q
-        .cursor
-        .as_deref()
-        .filter(|c| c.len() == 32 && c.chars().all(|ch| ch.is_ascii_hexdigit()));
+    // Cursor is a memory_id; reject malformed cursors like POST /v1/memories/query does
+    let cursor = q.cursor.as_deref().map(str::trim);
+    if cursor.is_some_and(|c| c.len() != 32 || !c.chars().all(|ch| ch.is_ascii_hexdigit())) {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "cursor must be a 32-character hexadecimal memory_id".to_string(),
+        ));
+    }
     if let Some(tier) = q.trust_tier.as_deref() {
         parse_trust_tier(tier).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     }
