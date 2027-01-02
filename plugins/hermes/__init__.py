@@ -192,30 +192,71 @@ def _search_json(rows: list, *, fewer_hits: bool = False) -> str:
     encoded = encode(rows, truncated=True) if fewer_hits else encode(rows)
     if len(encoded) <= 30000:
         return encoded
-    # Reserve an equal serialized share for every hit, including JSON separators.
-    # This keeps all valid top_k hits discoverable even when several are oversized.
-    row_budget = (30000 - len(encode([], truncated=True))) // len(rows) - 2
-    reduced = []
-    for row in rows:
-        if len(json.dumps(row, ensure_ascii=False)) <= row_budget:
-            reduced.append(row)
-            continue
-        content = str(row.get("content", ""))
-        slim = {
+
+    # Give every hit at least an equal serialized share, and pass space that
+    # smaller hits leave unused on to larger ones. This keeps all valid top_k
+    # hits discoverable even when several are oversized.
+    def size(row):
+        return len(json.dumps(row, ensure_ascii=False))
+
+    def compact(row):
+        return {
             "memory_id": row.get("memory_id"),
             "memory_type": row.get("memory_type"),
-            "content": content,
+            "content": str(row.get("content", "")),
             "content_truncated": False,
             "truncated": True,
         }
-        # Try the full text without metadata before falling back to a bounded excerpt.
-        while len(json.dumps(slim, ensure_ascii=False)) > row_budget:
-            text = slim["content"]
-            if not text:
-                raise APIError("invalid_response")
-            slim["content"] = text[:6000] if len(text) > 6000 else text[: len(text) // 2]
+
+    available = 30000 - len(encode([], truncated=True)) - 2 * (len(rows) - 1)
+    reduced = list(rows)
+    sizes = [size(row) for row in rows]
+    remaining = len(rows)
+    pending = []
+    optional = []
+    for index in sorted(range(len(rows)), key=sizes.__getitem__):
+        row_budget = available // remaining
+        if sizes[index] > row_budget:
+            reduced[index] = compact(rows[index])
+            sizes[index] = size(reduced[index])
+            if sizes[index] > row_budget:
+                pending.append(index)
+                continue
+        elif rows[index].get("extra_metadata"):
+            optional.append(index)
+        available -= sizes[index]
+        remaining -= 1
+
+    # Even metadata that fits a short hit's share can crowd out a longer text.
+    needed = sum(sizes[index] for index in pending)
+    for index in reversed(optional):
+        if needed <= available:
+            break
+        slim = compact(rows[index])
+        saving = sizes[index] - size(slim)
+        if saving > 0:
+            reduced[index] = slim
+            available += saving
+
+    # Allocate excerpts only after all metadata savings are known.
+    for index in sorted(pending, key=sizes.__getitem__):
+        slim = reduced[index]
+        row_budget = available // remaining
+        if sizes[index] > row_budget:
+            content = slim["content"]
             slim["content_truncated"] = True
-        reduced.append(slim)
+            low, high, keep = 0, len(content) - 1, None
+            while low <= high:
+                mid = (low + high) // 2
+                if size({**slim, "content": content[:mid]}) <= row_budget:
+                    keep, low = mid, mid + 1
+                else:
+                    high = mid - 1
+            if keep is None:
+                raise APIError("invalid_response")
+            slim["content"] = content[:keep]
+        available -= size(slim)
+        remaining -= 1
     return encode(reduced, truncated=True)
 
 
