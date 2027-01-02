@@ -45,6 +45,25 @@ async fn active_contents(client: &reqwest::Client, base: &str, uid: &str) -> Vec
 async fn correct_rejects_blank_new_content_without_changing_memory() {
     let (base, client, _server) = spawn_server().await;
     let uid = format!("correct_blank_{}", uuid::Uuid::new_v4().simple());
+
+    // A missing target must not mask a blank correction with a 404.
+    let missing_id = uuid::Uuid::new_v4().simple();
+    for request in [
+        client
+            .put(format!("{base}/v1/memories/{missing_id}/correct"))
+            .json(&json!({"new_content": " "})),
+        client
+            .post(format!("{base}/v1/memories/correct"))
+            .json(&json!({"query": "tea", "new_content": " "})),
+    ] {
+        let response = request.header("X-User-Id", &uid).send().await.unwrap();
+        assert_eq!(response.status(), 422);
+        assert_eq!(
+            response.text().await.unwrap(),
+            "new_content must not be empty"
+        );
+    }
+
     let stored: Value = client
         .post(format!("{base}/v1/memories"))
         .header("X-User-Id", &uid)
