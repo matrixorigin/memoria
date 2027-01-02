@@ -169,6 +169,9 @@ pub async fn list_memories(
     if let Some(tier) = q.trust_tier.as_deref() {
         parse_trust_tier(tier).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     }
+    if let Some(memory_type) = nonempty_param(q.memory_type.as_deref()) {
+        parse_memory_type(memory_type).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    }
     let fetch_limit = limit + 1;
     if limit != q.limit {
         return Err((
