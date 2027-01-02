@@ -262,9 +262,16 @@ except MemoriaResponseError:
 
 ## Development
 
+From the repository root, set up the virtual environment used by the Makefile
+and run the unit tests without a running API:
+
 ```bash
-cd sdk/python
-pip install -e ".[dev]"
-pytest tests/unit/ -v       # unit tests (no API needed)
-make python-sdk-test        # full integration tests (needs make up)
+python3 -m venv sdk/python/.venv
+source sdk/python/.venv/bin/activate
+python3 -m pip install -e "./sdk/python[dev]"
+make python-sdk-test-unit
 ```
+
+For the full suite, configure the root `.env` from `.env.example`,
+start the local API with `make up`, then run
+`make python-sdk-test` from the repository root.
