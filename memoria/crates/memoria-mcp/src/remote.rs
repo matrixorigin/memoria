@@ -917,7 +917,12 @@ impl RemoteClient {
                 let branches = Self::require_array(&body, name, "branches")?;
                 let mut only_main = true;
                 for branch in branches {
-                    if Self::require_str(branch, name, "name")? != "main" {
+                    // Older branches can have an empty display name.
+                    let display_name = branch
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| Self::incomplete_response(name))?;
+                    if display_name != "main" {
                         only_main = false;
                     }
                 }
@@ -1414,6 +1419,8 @@ mod tests {
             "{}",
             r#"{"branches":{}}"#,
             r#"{"branches":[{}],"result":"Branches:"}"#,
+            r#"{"branches":[{"name":"work"},{"name":null}],"result":"Branches:"}"#,
+            r#"{"branches":[{"name":42}],"result":"Branches:"}"#,
             r#"{"branches":[{"name":"topic"}]}"#,
             r#"{"branches":[{"name":"topic"}],"result":""}"#,
         ] {

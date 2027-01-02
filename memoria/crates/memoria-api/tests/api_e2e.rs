@@ -11853,3 +11853,31 @@ async fn test_remote_mcp_snapshot_and_branch_lists_match_embedded() {
     assert!(e["content"][0]["text"].as_str().unwrap().contains(&branch));
     check("memory_branches", &r, &e);
 }
+
+#[tokio::test]
+async fn test_remote_mcp_branches_match_embedded_with_legacy_empty_name() {
+    use memoria_mcp::remote::RemoteClient;
+    let (base, _, server) = spawn_server().await;
+    let uid = uid();
+    // Seed historical rows directly. Creation now rejects empty display names.
+    let store = server.user_store(&uid).await;
+    for (name, table) in [("", "legacy_branch"), ("work", "work_branch")] {
+        store.register_branch(&uid, name, table).await.unwrap();
+    }
+
+    let embedded = memoria_mcp::git_tools::call(
+        "memory_branches",
+        json!({}),
+        &server.git(),
+        &server.service(),
+        &uid,
+    )
+    .await
+    .unwrap();
+    let text = &embedded["content"][0]["text"];
+    assert_eq!(text, "Branches:\nmain ← active\n\nwork");
+
+    let remote = RemoteClient::new(&base, None, uid, None);
+    let result = remote.call("memory_branches", json!({})).await.unwrap();
+    assert_eq!(&result["content"][0]["text"], text);
+}
