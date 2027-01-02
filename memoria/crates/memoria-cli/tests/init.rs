@@ -151,3 +151,93 @@ fn init_and_rules_help_list_codex() {
         );
     }
 }
+
+#[test]
+fn rules_writes_expected_files_keeps_existing_and_force_overwrites() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "kiro",
+            &[
+                ".kiro/steering/memory.md",
+                ".kiro/steering/session-lifecycle.md",
+                ".kiro/steering/memory-hygiene.md",
+                ".kiro/steering/memory-branching-patterns.md",
+                ".kiro/steering/goal-driven-evolution.md",
+            ],
+        ),
+        (
+            "cursor",
+            &[
+                ".cursor/rules/memory.mdc",
+                ".cursor/rules/session-lifecycle.mdc",
+                ".cursor/rules/memory-hygiene.mdc",
+                ".cursor/rules/memory-branching-patterns.mdc",
+                ".cursor/rules/goal-driven-evolution.mdc",
+            ],
+        ),
+        (
+            "claude",
+            &[
+                ".claude/rules/memory.md",
+                ".claude/rules/session-lifecycle.md",
+                ".claude/rules/memory-hygiene.md",
+                ".claude/rules/memory-branching-patterns.md",
+                ".claude/rules/goal-driven-evolution.md",
+            ],
+        ),
+        ("codex", &["AGENTS.md"]),
+        (
+            "gemini",
+            &[
+                "GEMINI.md",
+                ".gemini/session-lifecycle.md",
+                ".gemini/memory-hygiene.md",
+                ".gemini/memory-branching-patterns.md",
+                ".gemini/goal-driven-evolution.md",
+            ],
+        ),
+    ];
+    for (tool, files) in cases {
+        let project = tempfile::tempdir().unwrap();
+        let out = memoria(project.path())
+            .args(["rules", "--tool", tool])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{tool}: {out:?}");
+        for file in *files {
+            let path = project.path().join(file);
+            assert!(path.is_file(), "{tool}: {file} should be written");
+            assert!(
+                std::fs::metadata(&path).unwrap().len() > 0,
+                "{tool}: {file} empty"
+            );
+            std::fs::write(&path, "user edited").unwrap();
+        }
+
+        let out = memoria(project.path())
+            .args(["rules", "--tool", tool])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{tool}: {out:?}");
+        for file in *files {
+            let content = std::fs::read_to_string(project.path().join(file)).unwrap();
+            assert_eq!(
+                content, "user edited",
+                "{tool}: {file} overwritten without --force"
+            );
+        }
+
+        let out = memoria(project.path())
+            .args(["rules", "--tool", tool, "--force"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{tool}: {out:?}");
+        for file in *files {
+            let content = std::fs::read_to_string(project.path().join(file)).unwrap();
+            assert_ne!(
+                content, "user edited",
+                "{tool}: {file} not overwritten by --force"
+            );
+        }
+    }
+}
