@@ -89,10 +89,12 @@ Finds best match via semantic search, corrects it. Response includes `matched_me
 ### Bulk Purge: `POST /v1/memories/purge`
 
 ```json
-{ "memory_ids": ["id1"], "memory_types": ["working"], "before": "2026-01-01T00:00:00", "reason": "..." }
+{ "session_id": "session-123", "memory_types": ["working"], "reason": "..." }
 ```
 
-All fields optional. Auto-creates safety snapshot. Response: `{ "purged": N, "snapshot_name": "..." }`
+Choose at most one selector from `memory_ids`, `topic`, and `session_id`. A nonempty `memory_types` filter requires a nonblank `session_id`. The route treats an empty `memory_types` array as omitted.
+
+The response includes `purged` and, when a safety snapshot is created, `snapshot_name`. For example, a session with no matching memories returns `{ "purged": 0 }`.
 
 ### Observe: `POST /v1/observe`
 
@@ -269,8 +271,12 @@ Per API key, sliding window. Key limits: store 300/min, retrieve 300/min, batch 
 
 ## Error Format
 
-```json
-{ "detail": "Error message" }
+Check the response `Content-Type` before parsing an error body. Route errors commonly use plain text (`text/plain; charset=utf-8`). For example, a purge request with a nonempty `memory_types` filter and no session returns HTTP 422 with this body.
+
+```
+memory_types requires session_id
 ```
 
-Status codes: 400 (validation), 401 (auth), 403 (forbidden), 404 (not found), 409 (conflict), 429 (rate limit), 500 (internal).
+Some errors use JSON. For example, `POST /v1/observe/deduplicated` returns HTTP 503 with `{ "error": "observe_extraction_unavailable" }` when extraction is unavailable. The panic handler also returns JSON with HTTP 500.
+
+Common status codes include 400 (bad request), 401 (auth), 403 (forbidden), 404 (not found), 409 (conflict), 422 (validation), 429 (rate limit), 500 (internal), and 503 (service unavailable).
