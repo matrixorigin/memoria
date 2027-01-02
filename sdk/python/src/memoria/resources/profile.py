@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from ..exceptions import MemoriaResponseError, MemoriaValidationError
+from ..exceptions import MemoriaValidationError
 from ..models import Profile
 
 if TYPE_CHECKING:
@@ -22,15 +22,6 @@ def _profile_params(subject_id: str | None, branch: str | None) -> dict[str, str
     return params
 
 
-def _decode_profile(data: Any) -> Profile:
-    # A valid-looking profile cannot override an explicit failure receipt.
-    if isinstance(data, dict) and (
-        data.get("success") is False or data.get("ok") is False or data.get("error")
-    ):
-        raise MemoriaResponseError("Invalid profile response: server reported failure")
-    return Profile.from_dict(data)
-
-
 class ProfileResource:
     def __init__(self, client: _HttpTransport) -> None:
         self._client = client
@@ -44,7 +35,7 @@ class ProfileResource:
         data = self._client._request(
             "GET", "/v1/profiles/me", params=_profile_params(subject_id, branch)
         )
-        return _decode_profile(data)
+        return Profile.from_dict(data)
 
 
 class AsyncProfileResource:
@@ -60,4 +51,4 @@ class AsyncProfileResource:
         data = await self._client._arequest(
             "GET", "/v1/profiles/me", params=_profile_params(subject_id, branch)
         )
-        return _decode_profile(data)
+        return Profile.from_dict(data)

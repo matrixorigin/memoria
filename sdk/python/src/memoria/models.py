@@ -366,6 +366,9 @@ class Profile:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Profile:
         d = _require_object(d, "profile")
+        # A valid-looking profile cannot override an explicit failure receipt.
+        if d.get("success") is False or d.get("ok") is False or d.get("error"):
+            raise MemoriaResponseError("Invalid profile response: server reported failure")
         user_id = d.get("user_id")
         profile = d.get("profile")
         stats = d.get("stats", {})
