@@ -192,13 +192,22 @@ def _search_json(rows: list, *, fewer_hits: bool = False) -> str:
     encoded = encode(rows, truncated=True) if fewer_hits else encode(rows)
     if len(encoded) <= 30000:
         return encoded
-    # Reserve an equal serialized share for every hit, including JSON separators.
-    # This keeps all valid top_k hits discoverable even when several are oversized.
-    row_budget = (30000 - len(encode([], truncated=True))) // len(rows) - 2
-    reduced = []
-    for row in rows:
-        if len(json.dumps(row, ensure_ascii=False)) <= row_budget:
-            reduced.append(row)
+
+    # Give every hit at least an equal serialized share, and pass space that
+    # smaller hits leave unused on to larger ones. This keeps all valid top_k
+    # hits discoverable even when several are oversized.
+    def size(row):
+        return len(json.dumps(row, ensure_ascii=False))
+
+    available = 30000 - len(encode([], truncated=True)) - 2 * (len(rows) - 1)
+    reduced = [None] * len(rows)
+    order = sorted(range(len(rows)), key=lambda i: size(rows[i]))
+    for left, index in enumerate(order):
+        row = rows[index]
+        row_budget = available // (len(rows) - left)
+        if size(row) <= row_budget:
+            reduced[index] = row
+            available -= size(row)
             continue
         content = str(row.get("content", ""))
         slim = {
@@ -208,14 +217,22 @@ def _search_json(rows: list, *, fewer_hits: bool = False) -> str:
             "content_truncated": False,
             "truncated": True,
         }
-        # Try the full text without metadata before falling back to a bounded excerpt.
-        while len(json.dumps(slim, ensure_ascii=False)) > row_budget:
-            text = slim["content"]
-            if not text:
-                raise APIError("invalid_response")
-            slim["content"] = text[:6000] if len(text) > 6000 else text[: len(text) // 2]
+        # Try the full text without metadata before falling back to the
+        # longest excerpt that fits.
+        if size(slim) > row_budget:
             slim["content_truncated"] = True
-        reduced.append(slim)
+            low, high, keep = 0, len(content) - 1, None
+            while low <= high:
+                mid = (low + high) // 2
+                if size({**slim, "content": content[:mid]}) <= row_budget:
+                    keep, low = mid, mid + 1
+                else:
+                    high = mid - 1
+            if keep is None:
+                raise APIError("invalid_response")
+            slim["content"] = content[:keep]
+        reduced[index] = slim
+        available -= size(slim)
     return encode(reduced, truncated=True)
 
 
