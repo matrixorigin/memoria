@@ -160,7 +160,7 @@ export class MemoriaHttpTransport {
       top_k: args.top_k ?? 10,
     };
     const data = await this.post("/v1/memories/search", body);
-    return this.formatMemoryList(data);
+    return this.formatMemoryList(data, args.require_complete === true);
   }
 
   /**
@@ -509,27 +509,44 @@ export class MemoriaHttpTransport {
   // Preserve structured API memory fields such as retrieval_score. The client
   // also understands the Rust MCP binary's legacy text format.
 
-  private formatMemoryList(data: unknown): string {
+  private formatMemoryList(data: unknown, requireComplete = false): string {
     // The retrieve/search endpoints return an array or a results/items envelope.
     const rec = this.asRecord(data);
     if (Array.isArray(data)) {
       return this.formatMemoryItems(data);
     }
-    if (rec?.success === false || rec?.error) {
+    if (rec?.success === false || rec?.ok === false || rec?.error) {
       throw new Error("Invalid Memoria API memory list response: server reported failure");
     }
-    if (Array.isArray(rec?.results)) {
-      return this.formatMemoryItems(rec.results);
+    // Never select one candidate set by ignoring a second, possibly malformed one.
+    const items = rec?.results ?? rec?.items;
+    if (!rec || !Array.isArray(items) || ("results" in rec && "items" in rec)) {
+      throw new Error("Invalid Memoria API memory list response: expected exactly one results or items array");
     }
-    if (Array.isArray(rec?.items)) {
-      return this.formatMemoryItems(rec.items);
+    for (const flag of ["partial", "has_more"]) {
+      if (rec[flag] !== undefined && typeof rec[flag] !== "boolean") {
+        throw new Error(`Invalid Memoria API memory list response: invalid ${flag}`);
+      }
     }
-    throw new Error(
-      "Invalid Memoria API memory list response: expected an array or an object with a results/items array",
-    );
+    if (rec.next_cursor != null && typeof rec.next_cursor !== "string") {
+      throw new Error("Invalid Memoria API memory list response: invalid next_cursor");
+    }
+    // Partial hits are useful for reading, but cannot establish a unique match.
+    if (requireComplete && (rec.partial || rec.has_more || rec.next_cursor)) {
+      throw new Error("Cannot forget by query: incomplete search results. Re-run with memoryId.");
+    }
+    return this.formatMemoryItems(items);
   }
 
   private formatMemoryItems(items: unknown[]): string {
+    // Dropping a malformed hit can turn an ambiguous memory_forget query
+    // into a single match that the tool deletes without asking for an ID.
+    for (const item of items) {
+      const row = this.asRecord(item);
+      if (typeof row?.memory_id !== "string" || !row.memory_id.trim() || typeof row.content !== "string") {
+        throw new Error("Invalid Memoria API memory list response: invalid memory record");
+      }
+    }
     return JSON.stringify(items);
   }
 
