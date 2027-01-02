@@ -433,6 +433,42 @@ def test_search_gives_unused_share_to_longer_hit(factory, content):
     assert second == rows[1]
 
 
+@pytest.mark.parametrize("reverse", [False, True], ids=["long-first", "short-first"])
+@pytest.mark.parametrize("metadata_size", [23000, 12000])
+def test_search_reuses_space_after_dropping_metadata(factory, reverse, metadata_size):
+    make, server = factory
+    p = make()
+    content = "x" * 20000 + " final fact"
+    rows = [
+        {
+            "memory_id": "a" * 32,
+            "memory_type": "semantic",
+            "subject_id": p._subject,
+            "content": content,
+        },
+        {
+            "memory_id": "b" * 32,
+            "memory_type": "semantic",
+            "subject_id": p._subject,
+            "content": "short",
+            "extra_metadata": {"note": "m" * metadata_size},
+        },
+    ]
+    if reverse:
+        rows.reverse()
+    server.retrieve_handler = lambda r, b: httpx.Response(200, json=rows)
+    raw = p.handle_tool_call("memoria_search", {"query": "matching fact", "top_k": 2})
+    response = json.loads(raw)
+    assert len(raw) <= 30000
+    assert response["success"] and response["truncated"]
+    hits = response["result"]
+    assert [hit["memory_id"] for hit in hits] == [row["memory_id"] for row in rows]
+    assert [hit["content"] for hit in hits] == [row["content"] for row in rows]
+    for hit in hits:
+        assert hit["truncated"] is True and hit["content_truncated"] is False
+        assert "extra_metadata" not in hit
+
+
 def test_search_within_budget_preserves_full_rows(factory):
     make, server = factory
     p = make()
