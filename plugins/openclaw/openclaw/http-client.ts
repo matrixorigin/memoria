@@ -76,7 +76,7 @@ export class MemoriaHttpTransport {
       case "memory_get":
         return this.getOne(args);
       case "memory_profile":
-        return this.profile();
+        return (await this.getProfile()) ?? "No profile memories found.";
       case "memory_purge":
         return this.purge(args);
       case "memory_observe":
@@ -218,7 +218,7 @@ export class MemoriaHttpTransport {
     return this.asRecord(data) ?? null;
   }
 
-  private async profile() {
+  async getProfile(): Promise<string | null> {
     const data = await this.get("/v1/profiles/me");
     const rec = this.asRecord(data);
     if (rec?.success === false || rec?.ok === false || rec?.error) {
@@ -227,10 +227,7 @@ export class MemoriaHttpTransport {
     if (!rec || (rec.profile !== null && typeof rec.profile !== "string")) {
       throw new Error("Invalid Memoria API profile response");
     }
-    if (rec.profile && typeof rec.profile === "string") {
-      return rec.profile;
-    }
-    return "No profile memories found.";
+    return rec.profile || null;
   }
 
   private async correct(args: Record<string, unknown>) {

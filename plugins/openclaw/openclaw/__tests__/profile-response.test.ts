@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { MemoriaClient } from "../client.js";
+import plugin from "../index.js";
 import { buildApiConfig, mockFetch } from "./helpers.js";
 
 const originalFetch = globalThis.fetch;
@@ -19,7 +20,13 @@ describe("profile response validation", () => {
     },
   );
 
-  it.each([null, "", "Likes TypeScript\nPrefers concise answers"])(
+  it.each([
+    null,
+    "",
+    "Likes TypeScript\nPrefers concise answers",
+    "No profile memories found.",
+    "    喜欢 TypeScript\n    Prefers concise answers\n",
+  ])(
     "preserves valid profile %j", async (profile) => {
       const mock = mockFetch();
       mock.respondWith(200, { profile });
@@ -29,6 +36,31 @@ describe("profile response validation", () => {
       } finally { client.close(); }
     },
   );
+});
+
+describe("memory_profile tool", () => {
+  it.each([
+    ["No profile memories found.", "No profile memories found."],
+    ["    早上好\r\n", "    早上好\r\n"],
+    [null, "No profile available yet."],
+  ] as const)("renders the API profile %j", async (profile, summary) => {
+    const mock = mockFetch();
+    mock.respondWith(200, { profile });
+    type Tool = { name: string; execute(id: string, params: object): Promise<unknown> };
+    let factory!: (ctx: object) => Tool[];
+    plugin.register({
+      pluginConfig: buildApiConfig(),
+      logger: { info() {}, warn() {} },
+      on() {}, registerCli() {}, registerService() {},
+      registerTool(create: typeof factory) { factory = create; },
+    } as any);
+    const tool = factory({}).find((entry) => entry.name === "memory_profile")!;
+    await expect(tool.execute("profile", {})).resolves.toMatchObject({
+      content: [{ type: "text", text: summary }],
+      details: { profile: { profile } },
+    });
+    expect(mock.calls).toHaveLength(1);
+  });
 });
 
 describe("profile failure receipts", () => {

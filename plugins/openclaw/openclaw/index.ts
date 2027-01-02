@@ -882,7 +882,7 @@ const plugin = {
             const params = asRecord(rawParams) ?? {};
             const userId = resolveUserId(config, ctx, readString(params, "userId"));
             const profile = await client.profile(userId);
-            const summary = profile.profile?.trim() || "No profile available yet.";
+            const summary = profile.profile?.trim() ? profile.profile : "No profile available yet.";
             return textResult(summary, {
               profile,
             });
