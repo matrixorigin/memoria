@@ -89,6 +89,48 @@ def test_reflect_candidates_mode_never_skipped(
     assert len(result.candidates) == 2
 
 
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {},
+        {"scenes_created": 1, "candidates_found": 2},
+        {"skipped": True, "cooldown_remaining_s": 45},
+        {"skipped": True, "cooldown_remaining_s": 45, "candidates": []},
+    ],
+)
+async def test_reflect_preview_requires_a_completed_candidate_list(
+    sync_client, async_client, httpx_mock, asynchronous, receipt
+):
+    httpx_mock.add_response(json=receipt)
+    with pytest.raises(MemoriaResponseError, match="candidates"):
+        if asynchronous:
+            await async_client.governance.reflect(mode="candidates")
+        else:
+            sync_client.governance.reflect(mode="candidates")
+    assert len(httpx_mock.get_requests()) == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {"candidates": [], "scenes_created": 0},
+        {"candidates": [{"signal": "复盘", "importance": 0, "memories": []}]},
+    ],
+)
+async def test_reflect_preview_preserves_explicit_candidates(
+    sync_client, async_client, httpx_mock, asynchronous, receipt
+):
+    httpx_mock.add_response(json=receipt)
+    if asynchronous:
+        result = await async_client.governance.reflect(mode="candidates")
+    else:
+        result = sync_client.governance.reflect(mode="candidates")
+    assert result.skipped is False
+    assert result.candidates == receipt["candidates"]
+
+
 @pytest.mark.parametrize("warnings", ["delayed", {"reason": "busy"}, None, ["valid", 1]])
 def test_consolidate_rejects_invalid_warnings(httpx_mock, client, warnings):
     httpx_mock.add_response(json={"warnings": warnings})
