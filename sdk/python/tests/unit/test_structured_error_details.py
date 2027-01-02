@@ -45,12 +45,14 @@ def test_structured_validation_detail_is_string(payload, expected):
         assert err.detail == expected
 
 
-def test_plain_text_server_error_keeps_readable_detail():
-    err = _map_error(httpx.Response(500, content=b"server exploded"))
+@pytest.mark.parametrize("text", ["server exploded", "  upstream timed out\n"])
+def test_plain_text_server_error_keeps_readable_detail(text):
+    err = _map_error(httpx.Response(500, text=text))
     assert isinstance(err, MemoriaServerError)
-    assert err.detail == "server exploded"
+    assert err.detail == text
 
 
+@pytest.mark.parametrize("body", [b"", b" \r\n\t"])
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize(
     "status,error_type,expected",
@@ -62,9 +64,9 @@ def test_plain_text_server_error_keeps_readable_detail():
     ],
 )
 async def test_empty_error_body_does_not_repeat_status(
-    sync_client, async_client, httpx_mock, asynchronous, status, error_type, expected
+    sync_client, async_client, httpx_mock, asynchronous, status, error_type, expected, body
 ):
-    httpx_mock.add_response(status_code=status)
+    httpx_mock.add_response(status_code=status, content=body)
     with pytest.raises(error_type) as exc:
         if asynchronous:
             await async_client.memories.list()
