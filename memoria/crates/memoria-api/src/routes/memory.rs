@@ -114,6 +114,16 @@ fn normalize_branch(branch: Option<String>) -> Option<String> {
         .filter(|branch| !branch.is_empty())
 }
 
+fn validate_correction_content(new_content: &str) -> Result<(), (StatusCode, String)> {
+    if new_content.trim().is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "new_content must not be empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn health() -> &'static str {
     "ok"
 }
@@ -560,6 +570,7 @@ pub async fn correct_memory(
     Path(id): Path<String>,
     Json(req): Json<CorrectRequest>,
 ) -> ApiResult<MemoryResponse> {
+    validate_correction_content(&req.new_content)?;
     let effective_user_id = if auth.is_master {
         find_memory_any_user(&state, &id, branch_param(req.branch.as_deref()))
             .await?
@@ -595,6 +606,7 @@ pub async fn correct_by_query(
     auth: AuthUser,
     Json(req): Json<CorrectByQueryRequest>,
 ) -> ApiResult<MemoryResponse> {
+    validate_correction_content(&req.new_content)?;
     req.validate()
         .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err))?;
     let retrieve_options = req
