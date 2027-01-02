@@ -11798,3 +11798,86 @@ async fn test_correct_content_length_by_query_is_422_without_write() {
     assert_correct_content_length(true).await;
 }
 
+// ── MCP parity: remote vs embedded snapshot/branch lists (#895) ─────────────
+
+#[tokio::test]
+async fn test_remote_mcp_snapshot_and_branch_lists_match_embedded() {
+    use memoria_mcp::remote::RemoteClient;
+    let (base, _client, server) = spawn_server().await;
+    let uid = uid();
+    let remote = RemoteClient::new(&base, None, uid.clone(), None);
+    let service = server.service();
+    let git = server.git();
+
+    let embedded = |tool: &'static str, args: Value| {
+        let (service, git, uid) = (service.clone(), git.clone(), uid.clone());
+        async move {
+            memoria_mcp::git_tools::call(tool, args, &git, &service, &uid)
+                .await
+                .unwrap()
+        }
+    };
+    let check = |tool: &str, r: &Value, e: &Value| {
+        assert_eq!(
+            r["content"][0]["text"], e["content"][0]["text"],
+            "{tool}: remote text should match embedded"
+        );
+    };
+
+    // Empty lists
+    for tool in ["memory_snapshots", "memory_branches"] {
+        let r = remote.call(tool, json!({})).await.unwrap();
+        check(tool, &r, &embedded(tool, json!({})).await);
+    }
+
+    let snap = format!("parity_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    remote
+        .call("memory_snapshot", json!({"name": snap}))
+        .await
+        .unwrap();
+    let r = remote.call("memory_snapshots", json!({})).await.unwrap();
+    let e = embedded("memory_snapshots", json!({})).await;
+    assert!(e["content"][0]["text"].as_str().unwrap().contains(&snap));
+    check("memory_snapshots", &r, &e);
+
+    let branch = format!(
+        "parity_br_{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    remote
+        .call("memory_branch", json!({"name": branch}))
+        .await
+        .unwrap();
+    let r = remote.call("memory_branches", json!({})).await.unwrap();
+    let e = embedded("memory_branches", json!({})).await;
+    assert!(e["content"][0]["text"].as_str().unwrap().contains(&branch));
+    check("memory_branches", &r, &e);
+}
+
+#[tokio::test]
+async fn test_remote_mcp_branches_match_embedded_with_legacy_empty_name() {
+    use memoria_mcp::remote::RemoteClient;
+    let (base, _, server) = spawn_server().await;
+    let uid = uid();
+    // Seed historical rows directly. Creation now rejects empty display names.
+    let store = server.user_store(&uid).await;
+    for (name, table) in [("", "legacy_branch"), ("work", "work_branch")] {
+        store.register_branch(&uid, name, table).await.unwrap();
+    }
+
+    let embedded = memoria_mcp::git_tools::call(
+        "memory_branches",
+        json!({}),
+        &server.git(),
+        &server.service(),
+        &uid,
+    )
+    .await
+    .unwrap();
+    let text = &embedded["content"][0]["text"];
+    assert_eq!(text, "Branches:\nmain ← active\n\nwork");
+
+    let remote = RemoteClient::new(&base, None, uid, None);
+    let result = remote.call("memory_branches", json!({})).await.unwrap();
+    assert_eq!(&result["content"][0]["text"], text);
+}
