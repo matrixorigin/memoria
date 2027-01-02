@@ -429,6 +429,12 @@ def _validate_correction_filters(
 
 
 def _checked_retrieval_types(operation: str, memory_types: list[str] | None) -> list[str] | None:
+    # Both lookup endpoints expect a JSON string array. Tuples also encode as arrays.
+    if operation in ("retrieve", "search") and memory_types is not None:
+        if not isinstance(memory_types, (list, tuple)) or any(
+            not isinstance(value, str) for value in memory_types
+        ):
+            raise MemoriaValidationError(f"{operation}: memory_types must be an array of strings")
     # The API drops blank entries. A non-empty filter must not become unrestricted.
     if (
         isinstance(memory_types, (list, tuple))
