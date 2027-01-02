@@ -143,7 +143,7 @@ enum Commands {
     /// Write MCP config + steering rules (-i for interactive wizard)
     Init {
         /// AI tool to configure
-        #[arg(long, value_name = "kiro|cursor|claude|gemini")]
+        #[arg(long, value_name = "kiro|cursor|claude|codex|gemini")]
         tool: Vec<ToolName>,
         /// Interactive setup wizard
         #[arg(short = 'i', long)]
@@ -174,7 +174,7 @@ enum Commands {
     /// Write/update steering rules (auto-detect or specify --tool, --force to overwrite)
     Rules {
         /// AI tool to write rules for (auto-detected if omitted)
-        #[arg(long, value_name = "kiro|cursor|claude|gemini")]
+        #[arg(long, value_name = "kiro|cursor|claude|codex|gemini")]
         tool: Vec<ToolName>,
         /// Interactive tool selection
         #[arg(short = 'i', long)]
@@ -1466,20 +1466,11 @@ fn mcp_entry(
         "memory_branches",
         "memory_checkout",
         "memory_merge",
+        "memory_pick",
         "memory_branch_delete",
         "memory_diff",
-        "memory_count",
+        "memory_apply",
         "memory_observe",
-        "memory_id",
-        "memory_ids",
-        "memory_type",
-        "memory_extract_entities",
-        "memory_link_entities",
-        "memory_graph_nodes",
-        "memory_graph_edges",
-        "memory_get_retrieval_params",
-        "memory_tune_params",
-        "memory_rebuild_index",
     ]
     .into_iter()
     .map(serde_json::Value::from)
@@ -3472,7 +3463,9 @@ fn main() -> Result<()> {
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("memoria {}", VERSION);
+            if e.use_stderr() {
+                eprintln!("memoria {}", VERSION);
+            }
             e.exit();
         }
     };

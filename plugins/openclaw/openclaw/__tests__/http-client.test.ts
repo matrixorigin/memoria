@@ -252,6 +252,9 @@ describe("Group 3: Cloud API Communication", () => {
         const item = { memory_id: "m1", content: "remember this" };
         for (const response of [
           [item], { results: [item] }, { items: [item] },
+          { results: [item], ok: true },
+          { results: [item], partial: true, has_more: true },
+          { items: [item], next_cursor: "more" },
           { results: [item], success: true, error: null }, { items: [item], error: "" },
         ]) {
           fetchMock.respondWith(200, response);
@@ -267,6 +270,8 @@ describe("Group 3: Cloud API Communication", () => {
         const item = { memory_id: "stale", content: "old result" };
         for (const response of [
           { results: [item], success: false },
+          { items: [item], ok: false },
+          { results: [], ok: false },
           { items: [item], error: "upstream failed" },
           { results: [], success: false, error: "unavailable" },
         ]) {

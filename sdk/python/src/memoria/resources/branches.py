@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 from ..exceptions import MemoriaConnectionError, MemoriaResponseError, MemoriaValidationError
-from ..models import ApplyResult, Branch, _require_object
+from ..models import ApplyResult, Branch, _require_memory_result, _require_object
 
 if TYPE_CHECKING:
     from .._http import _HttpTransport
@@ -83,6 +83,21 @@ def _branch_path(name: str, suffix: str = "") -> str:
     return f"/v1/branches/{encoded}{suffix}"
 
 
+def _parse_diff_items(data: Any) -> dict[str, Any]:
+    preview = _require_object(data, "branch diff-items")
+    # Older responses may omit categories. A present category contains rows,
+    # never a summary count or null standing in for an empty array.
+    for category in ("added", "updated", "removed", "conflicts", "behind_main"):
+        if category not in preview:
+            continue
+        rows = preview[category]
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise MemoriaResponseError(
+                f"Invalid branch diff-items response: {category} must be an array of objects"
+            )
+    return preview
+
+
 def _diff_items_params(limit: int | None, cursor: str | None) -> dict[str, Any]:
     # The REST endpoint only accepts a per-category limit. Sending a cursor
     # would silently retrieve the same bounded preview, not the requested page.
@@ -92,6 +107,14 @@ def _diff_items_params(limit: int | None, cursor: str | None) -> dict[str, Any]:
     if limit is not None and (type(limit) is not int or not 1 <= limit <= 500):
         raise MemoriaValidationError("diff_items: limit must be an integer between 1 and 500")
     return _strip_none({"limit": limit})
+
+
+def _parse_diff_summary(data: Any) -> dict[str, Any]:
+    summary = _require_object(data, "branch diff")
+    # Count-only summaries omit result. The REST handler uses text even for no changes.
+    if "result" in summary and not isinstance(summary["result"], str):
+        raise MemoriaResponseError("Invalid branch diff response: result must be text")
+    return summary
 
 
 def _branch_creation_response(data: Any, name: str) -> Branch:
@@ -165,6 +188,7 @@ def _apply_body(
 
 def _parse_branch_list(data: Any) -> list[Branch]:
     if isinstance(data, dict):
+        _require_memory_result(data, "branch list")
         if "branches" not in data:
             raise MemoriaResponseError("Invalid branch list: missing branches field")
         data = data["branches"]
@@ -195,7 +219,7 @@ class BranchesResource:
     def diff(self, name: str) -> dict[str, Any]:
         """Return high-level diff statistics (no pagination)."""
         data = self._client._request("GET", _branch_path(name, "/diff"))
-        return _require_object(data, "branch diff")
+        return _parse_diff_summary(data)
 
     def diff_items(
         self,
@@ -207,7 +231,7 @@ class BranchesResource:
         """Return a bounded per-category diff; cursor pagination is not supported."""
         params = _diff_items_params(limit, cursor)
         data = self._client._request("GET", _branch_path(name, "/diff-items"), params=params)
-        return _require_object(data, "branch diff-items")
+        return _parse_diff_items(data)
 
     def merge(self, name: str, *, strategy: str = "accept") -> None:
         self._client._request("POST", _branch_path(name, "/merge"), json={"strategy": strategy})
@@ -277,7 +301,7 @@ class AsyncBranchesResource:
 
     async def diff(self, name: str) -> dict[str, Any]:
         data = await self._client._arequest("GET", _branch_path(name, "/diff"))
-        return _require_object(data, "branch diff")
+        return _parse_diff_summary(data)
 
     async def diff_items(
         self,
@@ -289,7 +313,7 @@ class AsyncBranchesResource:
         """Return a bounded per-category diff; cursor pagination is not supported."""
         params = _diff_items_params(limit, cursor)
         data = await self._client._arequest("GET", _branch_path(name, "/diff-items"), params=params)
-        return _require_object(data, "branch diff-items")
+        return _parse_diff_items(data)
 
     async def merge(self, name: str, *, strategy: str = "accept") -> None:
         await self._client._arequest(

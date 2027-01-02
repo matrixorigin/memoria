@@ -74,6 +74,9 @@ describe("listMemories cursor pagination", () => {
     ["null", null],
     ["empty object", {}],
     ["error envelope", { error: "upstream failed" }],
+    ["failed empty page", { items: [], success: false }],
+    ["failed page with rows", { items: [{ memory_id: memoryId(0), content: "stale" }], ok: false }],
+    ["error alongside items", { items: [], success: true, error: { code: "unavailable" } }],
     ["null items", { items: null }],
     ["unexpected text", "invalid"],
     ["unexpected number", 42],
@@ -91,13 +94,17 @@ describe("listMemories cursor pagination", () => {
     }
   });
 
-  it("rejects malformed later pages instead of returning an incomplete list as complete", async () => {
+  it.each([
+    { error: "unexpected page" },
+    { items: [], ok: false },
+    { items: [{ memory_id: memoryId(1), content: "stale" }], success: false, next_cursor: memoryId(1) },
+  ])("rejects a failed later page without caching earlier rows: %j", async (failedPage) => {
     const f = mockFetch();
     const id = memoryId(0);
     f.respondWithHandler((url) => ({
       status: 200,
       body: new URL(url).searchParams.has("cursor")
-        ? { error: "unexpected page" }
+        ? failedPage
         : { items: [{ memory_id: id, content: "first", memory_type: "semantic" }], next_cursor: id },
     }));
     const client = new MemoriaClient(buildApiConfig());
@@ -105,6 +112,22 @@ describe("listMemories cursor pagination", () => {
       await expect(client.listMemories({ userId: "u", limit: 10 }))
         .rejects.toThrow(/invalid memoria api list page/i);
       expect(f.calls).toHaveLength(2);
+      f.respondWith(200, { memory_id: id, content: "fresh", memory_type: "semantic" });
+      expect((await client.getMemory({ userId: "u", memoryId: id }))?.content).toBe("fresh");
+      expect(f.calls).toHaveLength(3);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("accepts a successful empty page with no error", async () => {
+    const f = mockFetch();
+    f.respondWith(200, { items: [], success: true, ok: true, error: null });
+    const client = new MemoriaClient(buildApiConfig());
+    try {
+      const result = await client.listMemories({ userId: "u", limit: 10 });
+      expect(result.items).toEqual([]);
+      expect(result.partial).toBe(false);
     } finally {
       client.close();
     }

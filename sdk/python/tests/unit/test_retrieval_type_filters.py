@@ -1,4 +1,4 @@
-"""A supplied type filter must not silently become unrestricted after trimming."""
+"""Retrieval type filters must be string arrays with usable entries when nonempty."""
 
 import json
 
@@ -10,14 +10,17 @@ from memoria import AsyncMemoriaClient, MemoriaClient, MemoriaValidationError
 
 @pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize("method", ["retrieve", "search"])
-@pytest.mark.parametrize("types", [[""], ["\t", "\u3000"], (" ",)])
-async def test_reject_all_blank_memory_types(
+@pytest.mark.parametrize(
+    "types",
+    [[""], ["\t", "\u3000"], (" ",), "semantic", ["profile", None], [b"working"]],
+)
+async def test_reject_invalid_memory_types_before_dispatch(
     httpx_mock: HTTPXMock,
     sync_client: MemoriaClient,
     async_client: AsyncMemoriaClient,
     use_async: bool,
     method: str,
-    types: list[str] | tuple[str, ...],
+    types: object,
 ) -> None:
     httpx_mock.add_response(json=[], is_optional=True)
     with pytest.raises(MemoriaValidationError, match=f"{method}: memory_types"):
@@ -30,14 +33,14 @@ async def test_reject_all_blank_memory_types(
 
 @pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize("method", ["retrieve", "search"])
-@pytest.mark.parametrize("types", [[], [" ", "profile"]])
-async def test_preserve_empty_and_partially_populated_type_filters(
+@pytest.mark.parametrize("types", [[], [" ", "profile"], ("semantic", "working")])
+async def test_preserve_valid_type_filters(
     httpx_mock: HTTPXMock,
     sync_client: MemoriaClient,
     async_client: AsyncMemoriaClient,
     use_async: bool,
     method: str,
-    types: list[str],
+    types: list[str] | tuple[str, ...],
 ) -> None:
     httpx_mock.add_response(json=[])
     if use_async:
@@ -46,4 +49,4 @@ async def test_preserve_empty_and_partially_populated_type_filters(
         getattr(sync_client.memories, method)("hello", memory_types=types)
     request = httpx_mock.get_request()
     assert request is not None
-    assert json.loads(request.content)["memory_types"] == types
+    assert json.loads(request.content)["memory_types"] == list(types)

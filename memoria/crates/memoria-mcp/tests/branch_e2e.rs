@@ -11,6 +11,7 @@ use memoria_embedding::MockEmbedder;
 ///      cargo test -p memoria-mcp --test branch_e2e -- --test-threads=1 --nocapture
 mod support;
 
+use chrono::{Duration, Utc};
 use memoria_git::GitForDataService;
 use memoria_service::MemoryService;
 use serde_json::{json, Value};
@@ -438,7 +439,7 @@ async fn test_historical_branch_rejects_all_missing_live_columns_before_registra
     // Dropping a fixture starts asynchronous DROP DATABASEs. Keep it alive
     // across cases so cleanup cannot contend with the next column's ALTER.
     let (svc, git, _, ctx) = setup().await;
-    for column in [
+    for (case, column) in [
         "source_event_ids",
         "observed_at",
         "created_at",
@@ -446,7 +447,10 @@ async fn test_historical_branch_rejects_all_missing_live_columns_before_registra
         "updated_at",
         "extra_metadata",
         "trust_tier",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let uid = uid();
         let store = ctx.user_store(&uid).await;
         let pool = ctx.user_db_pool(&uid).await;
@@ -480,14 +484,17 @@ async fn test_historical_branch_rejects_all_missing_live_columns_before_registra
             .execute(&pool)
             .await
             .unwrap();
-        gc(
+        // Snapshot names are global. Keep cases distinct even if DB name fragments coincide.
+        let snapshot = bname(&format!("missing_column_{case}"));
+        let created = gc(
             "memory_snapshot",
-            json!({"name":"missing_column"}),
+            json!({"name": snapshot}),
             &git,
             &svc,
             &uid,
         )
         .await;
+        assert!(text(&created).contains("created"), "{column}: {created}");
         let mut restore = sqlx::QueryBuilder::<sqlx::MySql>::new(
             "ALTER TABLE mem_memories CHANGE COLUMN historical_missing ",
         );
@@ -498,7 +505,7 @@ async fn test_historical_branch_rejects_all_missing_live_columns_before_registra
             .unwrap();
         let result = memoria_mcp::git_tools::call(
             "memory_branch",
-            json!({"name":"rejected", "from_snapshot":"missing_column"}),
+            json!({"name":"rejected", "from_snapshot": snapshot}),
             &git,
             &svc,
             &uid,
@@ -1586,6 +1593,12 @@ async fn test_duplicate_branch_name_rejected() {
     println!("✅ deleted name reuse allowed: {}", text(&r2));
 }
 
+fn branch_timestamp(offset: Duration) -> String {
+    (Utc::now() + offset)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
 // ── 8. from_snapshot + from_timestamp mutual exclusion ───────────────────────
 
 #[tokio::test]
@@ -1593,7 +1606,11 @@ async fn test_branch_from_snapshot_and_timestamp_exclusive() {
     let (svc, git, uid, _ctx) = setup().await;
     let r = gc(
         "memory_branch",
-        json!({"name": "x", "from_snapshot": "snap1", "from_timestamp": "2026-01-01 00:00:00"}),
+        json!({
+            "name": "x",
+            "from_snapshot": "snap1",
+            "from_timestamp": branch_timestamp(Duration::minutes(-1))
+        }),
         &git,
         &svc,
         &uid,
@@ -1610,7 +1627,7 @@ async fn test_branch_from_timestamp_future_rejected() {
     let (svc, git, uid, _ctx) = setup().await;
     let r = gc(
         "memory_branch",
-        json!({"name": bname("fut"), "from_timestamp": "2099-01-01 00:00:00"}),
+        json!({"name": bname("fut"), "from_timestamp": branch_timestamp(Duration::hours(1))}),
         &git,
         &svc,
         &uid,
@@ -1627,7 +1644,7 @@ async fn test_branch_from_timestamp_too_old_rejected() {
     let (svc, git, uid, _ctx) = setup().await;
     let r = gc(
         "memory_branch",
-        json!({"name": bname("old"), "from_timestamp": "2020-01-01 00:00:00"}),
+        json!({"name": bname("old"), "from_timestamp": branch_timestamp(Duration::minutes(-31))}),
         &git,
         &svc,
         &uid,

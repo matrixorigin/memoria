@@ -11,6 +11,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from .exceptions import MemoriaResponseError
@@ -55,6 +56,9 @@ def _parse_dt(value: object) -> datetime | None:
         # RFC 3339 permits lower-case t and z as well as T and Z.
         if normalized.endswith(("Z", "z")):
             normalized = normalized[:-1] + "+00:00"
+        # fromisoformat silently carries invalid offset minutes into hours.
+        if re.search(r"[+-][0-9]{2}:?[6-9][0-9]\Z", normalized):
+            return None
         dt = datetime.fromisoformat(normalized)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
@@ -116,8 +120,13 @@ class Memory:
         if isinstance(raw_confidence, bool):
             raise MemoriaResponseError(error)
         try:
+            # Legacy text can round to 1.0 or -0.0 before a float range check.
+            if isinstance(raw_confidence, str):
+                exact = Decimal(raw_confidence)
+                if not exact.is_finite() or not 0 <= exact <= 1:
+                    raise MemoriaResponseError(error)
             confidence = float(raw_confidence)
-        except (TypeError, ValueError, OverflowError) as exc:
+        except (TypeError, ValueError, OverflowError, InvalidOperation) as exc:
             raise MemoriaResponseError(error) from exc
         if not 0 <= confidence <= 1:
             raise MemoriaResponseError(error)
@@ -195,7 +204,7 @@ class RetrieveResult:
     explain: dict[str, Any] | None = None
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> RetrieveResult:
+    def from_dict(cls, d: dict[str, Any] | list[dict[str, Any]]) -> RetrieveResult:
         # REST returns either a plain array or {"results": [...], "explain": {...}}
         if isinstance(d, list):
             return cls(items=[Memory.from_dict(m) for m in d])
@@ -262,6 +271,9 @@ class Snapshot:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Snapshot:
         d = _require_object(d, "snapshot")
+        name = d.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise MemoriaResponseError("Invalid snapshot response: expected a non-blank name")
         count = d.get("memory_count")
         if count is not None and (
             isinstance(count, bool) or not isinstance(count, int) or not 0 <= count < 2**63
@@ -271,7 +283,7 @@ class Snapshot:
         if description is not None and not isinstance(description, str):
             raise MemoriaResponseError("snapshot description must be a string or null")
         return cls(
-            name=d["name"],
+            name=name,
             created_at=_parse_dt(d.get("created_at")),
             description=description,
             memory_count=count,
@@ -354,6 +366,9 @@ class Profile:
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Profile:
         d = _require_object(d, "profile")
+        # A valid-looking profile cannot override an explicit failure receipt.
+        if d.get("success") is False or d.get("ok") is False or d.get("error"):
+            raise MemoriaResponseError("Invalid profile response: server reported failure")
         user_id = d.get("user_id")
         profile = d.get("profile")
         stats = d.get("stats", {})

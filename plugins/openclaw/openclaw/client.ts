@@ -388,11 +388,13 @@ export class MemoriaClient {
     userId: string;
     query: string;
     topK: number;
+    requireComplete?: boolean;
   }) {
     const generation = this.currentGeneration(params.userId);
     const text = await this.callToolText(params.userId, "memory_search", {
       query: params.query,
       top_k: params.topK,
+      require_complete: params.requireComplete,
     });
     const memories = parseMemoryTextList(text);
     this.cacheMemories(params.userId, memories, generation);
@@ -618,8 +620,8 @@ export class MemoriaClient {
   }
 
   async profile(userId: string): Promise<MemoriaProfileResponse> {
-    const text = await this.callToolText(userId, "memory_profile", {});
-    const profile = text === "No profile memories found." ? null : text;
+    // The text tool's empty-profile message can itself be valid profile content.
+    const profile = await this.getSession(userId).getProfile();
     return {
       user_id: userId,
       profile,

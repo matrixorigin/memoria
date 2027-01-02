@@ -84,6 +84,27 @@ jobs:
         run: cd memoria && cargo test -p memoria-storage --lib materialized_probe_cleanup_preserves_unrelated_tables -- --ignored --nocapture
       - name: Offline restore cleanup regressions
         run: cd memoria && cargo test -p memoria-git --example restore_cleanup -- --include-ignored --nocapture
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python SDK test dependencies
+        working-directory: sdk/python
+        run: python -m pip install -e ".[dev]"
+      - name: Start Memoria API
+        run: |
+          cd memoria && cargo build -p memoria-cli
+          MASTER_KEY=ci-master-key PORT=8100 ./target/debug/memoria serve > /tmp/memoria-serve.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8100/health > /dev/null && break
+            echo "Waiting... ($i/30)" && sleep 2
+          done
+          curl -sf http://localhost:8100/health > /dev/null || { cat /tmp/memoria-serve.log; exit 1; }
+      - name: Python SDK integration tests
+        working-directory: sdk/python
+        env:
+          MEMORIA_BASE_URL: http://localhost:8100
+          MEMORIA_MASTER_KEY: ci-master-key
+        run: python -m pytest tests/integration/ -q
 
   python-sdk:
     name: Python SDK Unit Tests

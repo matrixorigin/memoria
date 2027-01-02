@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Fixed
+- Sync and async `memories.store_batch` now reject a non-array batch or a non-dictionary
+  item locally with `MemoriaValidationError`. Invalid items are identified by index.
+  Callers that caught `TypeError` or HTTP 422 for these inputs should handle the local
+  validation error instead.
 - Sync and async `memories.store_batch` now raise `MemoriaValidationError` before sending
   a batch if any item sets `idempotency_key`, `observed_at` or `initial_confidence` to a
   non-null value. These fields require `memories.store`. Callers that caught an HTTP 422

@@ -50,16 +50,26 @@ def _validate_write_branch(branch: object, *, operation: str | None = None) -> N
         )
 
 
-def _validate_batch_write_fields(items: list[dict[str, Any]], branch: str | None) -> None:
+def _validate_batch_write(items: list[dict[str, Any]], branch: str | None) -> int:
+    """Validate the batch before dispatch and return the expected receipt count."""
+    if not isinstance(items, (list, tuple)):
+        raise MemoriaValidationError("store_batch: items must be a list or tuple of dictionaries")
+    count = len(items)
+    if count > 100:
+        raise MemoriaValidationError("store_batch: items must not exceed 100")
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise MemoriaValidationError(f"store_batch: items[{index}] must be a dictionary")
+
     # Match the API's validate_batch_write_fields, including its field order.
     # A JSON null is equivalent to omission. Zero and empty strings are explicit.
     for field in ("idempotency_key", "observed_at", "initial_confidence"):
-        if any(isinstance(item, dict) and item.get(field) is not None for item in items):
+        if any(item.get(field) is not None for item in items):
             raise MemoriaValidationError(f"store_batch: {field} requires memories.store()")
     _validate_write_branch(branch)
     for item in items:
-        if isinstance(item, dict):
-            _validate_write_branch(item.get("branch"))
+        _validate_write_branch(item.get("branch"))
+    return count
 
 
 def _parse_memory_list(data: Any, expected_count: int) -> builtins.list[Memory]:
@@ -83,7 +93,7 @@ def _validate_feedback_receipt(data: object, memory_id: str, signal: str) -> Non
         return
     if not isinstance(data, dict):
         raise MemoriaResponseError("Invalid feedback response: expected an object")
-    if data.get("success") is False or data.get("error"):
+    if data.get("success") is False or data.get("ok") is False or data.get("error"):
         raise MemoriaResponseError("Invalid feedback response: explicit failure")
     feedback_id = data.get("feedback_id")
     if not isinstance(feedback_id, str) or not feedback_id.strip():
@@ -121,6 +131,11 @@ def _list_params(limit: int, cursor: str | None, **filters: str | None) -> dict[
     for name, value in filters.items():
         if value is not None and (not isinstance(value, str) or not value.strip()):
             raise MemoriaValidationError(f"list: {name} must be a non-empty string when provided")
+    # HTTPX calls str() on query parameters. For a str-backed Enum this can
+    # send the member name instead of the stored memory type.
+    memory_type = filters.get("memory_type")
+    if memory_type is not None:
+        filters["memory_type"] = str.__str__(memory_type)
     return _strip_none({"limit": limit, "cursor": cursor, **filters})
 
 
@@ -341,8 +356,14 @@ def _normalize_fulltext_memory_types(
 
 
 def _validate_retrieval_options(
-    operation: str, top_k: int, subject_id: str | None, branch: str | None
+    operation: str, query: str, top_k: int, subject_id: str | None, branch: str | None
 ) -> None:
+    if not isinstance(query, str):
+        raise MemoriaValidationError(f"{operation}: query must be a string")
+    try:
+        query.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise MemoriaValidationError(f"{operation}: query must be valid UTF-8") from error
     if type(top_k) is not int or not 1 <= top_k <= 100:
         raise MemoriaValidationError(f"{operation}: top_k must be an integer between 1 and 100")
     # The API drops a blank subject and resolves a blank branch to the active branch.
@@ -379,8 +400,9 @@ def _validate_fulltext_search(
             f"fulltext_search: query must not exceed {_FULLTEXT_QUERY_MAX_BYTES} bytes"
         )
     # Python isalnum misses cased symbols such as ⓐ that Rust treats as alphabetic.
-    # Keep forwarding non-ASCII queries with underscores to the server.
-    if (query.isascii() or "_" not in query) and not any(
+    # Leave ambiguous Unicode terms to the server, but non-ASCII whitespace
+    # cannot turn an underscore-only separator into a searchable term.
+    if ("_" not in query or all(c.isascii() or c.isspace() for c in query)) and not any(
         char.isalnum() or char.islower() or char.isupper() for char in query
     ):
         raise MemoriaValidationError(
@@ -417,6 +439,12 @@ def _validate_correction_filters(
 
 
 def _checked_retrieval_types(operation: str, memory_types: list[str] | None) -> list[str] | None:
+    # Both lookup endpoints expect a JSON string array. Tuples also encode as arrays.
+    if operation in ("retrieve", "search") and memory_types is not None:
+        if not isinstance(memory_types, (list, tuple)) or any(
+            not isinstance(value, str) for value in memory_types
+        ):
+            raise MemoriaValidationError(f"{operation}: memory_types must be an array of strings")
     # The API drops blank entries. A non-empty filter must not become unrestricted.
     if (
         isinstance(memory_types, (list, tuple))
@@ -540,10 +568,7 @@ class MemoriesResource:
         branch: str | None = None,
         subject_id: str | None = None,
     ) -> list[Memory]:
-        expected_count = len(items)
-        if expected_count > 100:
-            raise MemoriaValidationError("store_batch: items must not exceed 100")
-        _validate_batch_write_fields(items, branch)
+        expected_count = _validate_batch_write(items, branch)
         # Server field name is "memories", not "items"
         body: dict[str, Any] = {"memories": items}
         if branch is not None:
@@ -567,7 +592,7 @@ class MemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("retrieve: session_scope requires session_id")
-        _validate_retrieval_options("retrieve", top_k, subject_id, branch)
+        _validate_retrieval_options("retrieve", query, top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -597,7 +622,7 @@ class MemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("search: session_scope requires session_id")
-        _validate_retrieval_options("search", top_k, subject_id, branch)
+        _validate_retrieval_options("search", query, top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -678,7 +703,9 @@ class MemoriesResource:
             trust_tier=trust_tier,
             branch=branch,
         )
-        data = self._client._request("GET", "/v1/memories", params=params)
+        data = self._client._request(
+            "GET", "/v1/memories", params=params, reject_empty_json=True
+        )
         return _parse_memory_page(data, cursor)
 
     def query(
@@ -717,7 +744,7 @@ class MemoriesResource:
             }
         )
         data = self._client._request(
-            "POST", "/v1/memories/query", json=body, idempotent=True
+            "POST", "/v1/memories/query", json=body, idempotent=True, reject_empty_json=True
         )
         return _parse_memory_page(data, cursor)
 
@@ -870,10 +897,7 @@ class AsyncMemoriesResource:
         branch: str | None = None,
         subject_id: str | None = None,
     ) -> list[Memory]:
-        expected_count = len(items)
-        if expected_count > 100:
-            raise MemoriaValidationError("store_batch: items must not exceed 100")
-        _validate_batch_write_fields(items, branch)
+        expected_count = _validate_batch_write(items, branch)
         # Server field name is "memories", not "items"
         body: dict[str, Any] = {"memories": items}
         if branch is not None:
@@ -897,7 +921,7 @@ class AsyncMemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("retrieve: session_scope requires session_id")
-        _validate_retrieval_options("retrieve", top_k, subject_id, branch)
+        _validate_retrieval_options("retrieve", query, top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -927,7 +951,7 @@ class AsyncMemoriesResource:
     ) -> RetrieveResult:
         if session_scope is not None and session_id is None:
             raise MemoriaValidationError("search: session_scope requires session_id")
-        _validate_retrieval_options("search", top_k, subject_id, branch)
+        _validate_retrieval_options("search", query, top_k, subject_id, branch)
         body = _strip_none(
             {
                 "query": query,
@@ -1008,7 +1032,9 @@ class AsyncMemoriesResource:
             trust_tier=trust_tier,
             branch=branch,
         )
-        data = await self._client._arequest("GET", "/v1/memories", params=params)
+        data = await self._client._arequest(
+            "GET", "/v1/memories", params=params, reject_empty_json=True
+        )
         return _parse_memory_page(data, cursor)
 
     async def query(
@@ -1047,7 +1073,7 @@ class AsyncMemoriesResource:
             }
         )
         data = await self._client._arequest(
-            "POST", "/v1/memories/query", json=body, idempotent=True
+            "POST", "/v1/memories/query", json=body, idempotent=True, reject_empty_json=True
         )
         return _parse_memory_page(data, cursor)
 

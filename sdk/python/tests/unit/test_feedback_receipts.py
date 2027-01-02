@@ -16,6 +16,9 @@ RECEIPT = {"feedback_id": "fb-1", "memory_id": "mem-1", "signal": "useful"}
     [
         {"error": "not recorded"},
         {**RECEIPT, "success": False},
+        pytest.param({**RECEIPT, "ok": False}, id="ok-false"),
+        pytest.param({**RECEIPT, "success": True, "ok": False}, id="contradictory-ok"),
+        pytest.param({"feedback_id": "fb-1", "ok": False}, id="id-only-ok-false"),
         {**RECEIPT, "error": "not recorded"},
         {**RECEIPT, "success": False, "error": "not recorded"},
         {**RECEIPT, "success": True, "error": {"code": "not_recorded"}},
@@ -48,6 +51,8 @@ async def test_feedback_rejects_invalid_receipt_without_replay(
     [
         RECEIPT,
         {"feedback_id": "fb-1"},
+        {**RECEIPT, "ok": True},
+        {**RECEIPT, "metadata": {"ok": False}},
         {**RECEIPT, "success": True, "error": None},
         {**RECEIPT, "error": ""},
         None,

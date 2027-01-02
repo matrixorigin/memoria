@@ -1269,6 +1269,81 @@ async fn test_api_list_empty() {
     println!("✅ list: empty result");
 }
 
+// ── Parameter validation: top_k, limit, empty query (#894) ───────────────────
+
+#[tokio::test]
+async fn test_api_retrieve_search_list_reject_invalid_params() {
+    let (base, client, _server) = spawn_server().await;
+    let uid = uid();
+    let r = client
+        .post(format!("{base}/v1/memories"))
+        .header("X-User-Id", &uid)
+        .json(&json!({"content": "param validation memory", "memory_type": "semantic"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+
+    for path in ["retrieve", "search"] {
+        for (body, message) in [
+            (
+                json!({"query": "param", "top_k": 0}),
+                "top_k must be between 1 and 100",
+            ),
+            (
+                json!({"query": "param", "top_k": 1000}),
+                "top_k must be between 1 and 100",
+            ),
+            (json!({"query": "", "top_k": 5}), "query is required"),
+            (json!({"query": "   ", "top_k": 5}), "query is required"),
+        ] {
+            let r = client
+                .post(format!("{base}/v1/memories/{path}"))
+                .header("X-User-Id", &uid)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = r.status();
+            let text = r.text().await.unwrap();
+            assert_eq!(status, 422, "{path} {body}: {text}");
+            assert!(text.contains(message), "{path} {body}: {text}");
+        }
+        for top_k in [1, 100] {
+            let r = client
+                .post(format!("{base}/v1/memories/{path}"))
+                .header("X-User-Id", &uid)
+                .json(&json!({"query": "param", "top_k": top_k}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200, "{path} top_k={top_k} should be accepted");
+        }
+    }
+
+    for limit in [-1, 0, 501] {
+        let r = client
+            .get(format!("{base}/v1/memories?limit={limit}"))
+            .header("X-User-Id", &uid)
+            .send()
+            .await
+            .unwrap();
+        let status = r.status();
+        let text = r.text().await.unwrap();
+        assert_eq!(status, 422, "limit={limit}: {text}");
+        assert!(text.contains("limit must be between 1 and 500"), "{text}");
+    }
+    for limit in [1, 500] {
+        let r = client
+            .get(format!("{base}/v1/memories?limit={limit}"))
+            .header("X-User-Id", &uid)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "limit={limit} should be accepted");
+    }
+}
+
 // ── 2e. list: limit capped at 500 ────────────────────────────────────────────
 
 #[tokio::test]
@@ -1276,7 +1351,7 @@ async fn test_api_list_limit_cap() {
     let (base, client, _server) = spawn_server().await;
     let uid = uid();
 
-    // Store 2 memories, request limit=9999 — should still work (capped internally)
+    // Store 2 memories, request limit=9999 — out of range, rejected with 422 (#894)
     for i in 0..2 {
         let r = client
             .post(format!("{base}/v1/memories"))
@@ -1288,19 +1363,14 @@ async fn test_api_list_limit_cap() {
         assert_eq!(r.status(), 201);
     }
 
-    let body: Value = client
+    let r = client
         .get(format!("{base}/v1/memories?limit=9999"))
         .header("X-User-Id", &uid)
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    let items = body["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2, "returns all items even with huge limit");
-    assert!(body["next_cursor"].is_null(), "no cursor when all fit");
-    println!("✅ list: limit cap at 500");
+    assert_eq!(r.status(), 422, "limit above 500 is rejected");
+    println!("✅ list: limit above 500 rejected");
 }
 
 // ── 2f. list: invalid cursor doesn't crash ────────────────────────────────────
@@ -1334,7 +1404,7 @@ async fn test_api_list_invalid_cursor() {
         "invalid cursor must not cause server error"
     );
 
-    // Cursor without '|' separator — not a valid timestamp, treated as no cursor
+    // Cursor without '|' separator — not a valid memory_id, rejected like POST /v1/memories/query
     let r = client
         .get(format!("{base}/v1/memories?limit=10&cursor=no-pipe-here"))
         .header("X-User-Id", &uid)
@@ -1343,8 +1413,8 @@ async fn test_api_list_invalid_cursor() {
         .unwrap();
     assert_eq!(
         r.status(),
-        200,
-        "non-timestamp cursor should be treated as no cursor"
+        422,
+        "non-memory_id cursor should be rejected"
     );
     println!("✅ list: invalid cursor handled gracefully");
 }
@@ -8271,6 +8341,285 @@ async fn test_api_metrics_reports_governance_last_run() {
     );
 }
 
+// ── Contract tests: branch names, snapshot edges, error responses ────────────
+
+async fn contract_snapshot_names(client: &reqwest::Client, base: &str, uid: &str) -> Vec<String> {
+    let body: Value = client
+        .get(format!("{base}/v1/snapshots?limit=100"))
+        .header("X-User-Id", uid)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    body["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Regression for reserved and blank branch names (#897).
+#[tokio::test]
+async fn test_api_branch_create_rejects_reserved_and_blank_names() {
+    let (base, client, _server) = spawn_server().await;
+    let uid = uid();
+    for name in ["main", " main ", "", "   "] {
+        let r = client
+            .post(format!("{base}/v1/branches"))
+            .header("X-User-Id", &uid)
+            .json(&json!({ "name": name }))
+            .send()
+            .await
+            .unwrap();
+        let status = r.status();
+        let body = r.text().await.unwrap();
+        assert!(
+            status.is_client_error(),
+            "branch name {name:?} should be rejected with 4xx, got {status}: {body}"
+        );
+    }
+    let body: Value = client
+        .get(format!("{base}/v1/branches"))
+        .header("X-User-Id", &uid)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mains = body["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["name"] == "main")
+        .count();
+    assert_eq!(
+        mains, 1,
+        "branch list must contain exactly one main: {body}"
+    );
+}
+
+#[tokio::test]
+async fn test_api_snapshot_duplicate_name_returns_409_and_keeps_original() {
+    let (base, client, _server) = spawn_server().await;
+    let uid = uid();
+    let name = format!("dup_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let create = |desc: &'static str| {
+        client
+            .post(format!("{base}/v1/snapshots"))
+            .header("X-User-Id", &uid)
+            .json(&json!({ "name": name, "description": desc }))
+            .send()
+    };
+    let r = create("first").await.unwrap();
+    assert_eq!(r.status(), 201);
+    let first: Value = r.json().await.unwrap();
+
+    let r = create("second").await.unwrap();
+    let status = r.status();
+    let body = r.text().await.unwrap();
+    assert_eq!(status, 409, "duplicate snapshot name: {body}");
+
+    let list: Value = client
+        .get(format!("{base}/v1/snapshots?limit=100"))
+        .header("X-User-Id", &uid)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let same: Vec<&Value> = list["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == name.as_str())
+        .collect();
+    assert_eq!(same.len(), 1, "original snapshot must be kept once: {list}");
+    assert_eq!(
+        same[0]["created_at"], first["created_at"],
+        "original snapshot must be unchanged: {list}"
+    );
+}
+
+#[tokio::test]
+async fn test_api_snapshot_invalid_names_return_4xx_and_create_nothing() {
+    let (base, client, _server) = spawn_server().await;
+    let uid = uid();
+    let before = contract_snapshot_names(&client, &base, &uid).await;
+    let overlong = "a".repeat(41);
+    for name in ["", "   ", "bad-name", "bad name", "1abc", overlong.as_str()] {
+        let r = client
+            .post(format!("{base}/v1/snapshots"))
+            .header("X-User-Id", &uid)
+            .json(&json!({ "name": name }))
+            .send()
+            .await
+            .unwrap();
+        let status = r.status();
+        let body = r.text().await.unwrap();
+        assert!(
+            status.is_client_error(),
+            "snapshot name {name:?} should be rejected with 4xx, got {status}: {body}"
+        );
+    }
+    let after = contract_snapshot_names(&client, &base, &uid).await;
+    assert_eq!(
+        before, after,
+        "rejected snapshot names must not create snapshots"
+    );
+}
+
+#[tokio::test]
+async fn test_api_snapshot_created_at_is_present_and_parseable() {
+    let (base, client, _server) = spawn_server().await;
+    let uid = uid();
+    let name = format!("ts_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let r = client
+        .post(format!("{base}/v1/snapshots"))
+        .header("X-User-Id", &uid)
+        .json(&json!({ "name": name }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let created: Value = r.json().await.unwrap();
+    let list: Value = client
+        .get(format!("{base}/v1/snapshots?limit=100"))
+        .header("X-User-Id", &uid)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let listed = list["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == name.as_str())
+        .unwrap_or_else(|| panic!("snapshot missing from list: {list}"))
+        .clone();
+    for (label, snap) in [("create response", &created), ("list entry", &listed)] {
+        let ts = snap["created_at"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: created_at must be a non-null string: {snap}"));
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(ts).is_ok(),
+            "{label}: created_at must be parseable, got {ts:?}"
+        );
+    }
+}
+
+fn assert_plain_text_error(
+    label: &str,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+) {
+    let ct = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        ct.starts_with("text/plain"),
+        "{label}: {status} error should be plain text, got content-type {ct:?}: {body}"
+    );
+    assert!(
+        !body.trim().is_empty(),
+        "{label}: error body must not be empty"
+    );
+    assert!(
+        serde_json::from_str::<Value>(body).is_err(),
+        "{label}: error body should be plain text, not JSON: {body}"
+    );
+}
+
+#[tokio::test]
+async fn test_api_error_responses_are_plain_text_with_documented_status() {
+    let mk = "contract-master-key";
+    let (base, client, _server) = spawn_server_with_master_key(mk).await;
+    let uid = uid();
+    let auth = format!("Bearer {mk}");
+
+    // 401: missing token
+    let r = client
+        .get(format!("{base}/v1/memories"))
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    assert_eq!(status, 401);
+    let headers = r.headers().clone();
+    assert_plain_text_error("401", status, &headers, &r.text().await.unwrap());
+
+    // 404: unknown snapshot (GET /v1/memories/:id answers a missing id with 200 null by design)
+    let r = client
+        .get(format!("{base}/v1/snapshots/no_such_snapshot_404"))
+        .header("Authorization", &auth)
+        .header("X-User-Id", &uid)
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    let headers = r.headers().clone();
+    let body = r.text().await.unwrap();
+    assert_eq!(status, 404, "{body}");
+    assert_plain_text_error("404", status, &headers, &body);
+
+    // 422: invalid memory_type on store
+    let r = client
+        .post(format!("{base}/v1/memories"))
+        .header("Authorization", &auth)
+        .header("X-User-Id", &uid)
+        .json(&json!({"content": "contract test", "memory_type": "not_a_type"}))
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    let headers = r.headers().clone();
+    let body = r.text().await.unwrap();
+    assert_eq!(status, 422, "{body}");
+    assert_plain_text_error("422", status, &headers, &body);
+}
+
+#[tokio::test]
+async fn test_api_purge_documented_example_and_missing_session_id() {
+    let (base, client, _server) = spawn_server().await;
+    let uid = uid();
+
+    // Documented purge example (skills/api-reference/SKILL.md)
+    let r = client
+        .post(format!("{base}/v1/memories/purge"))
+        .header("X-User-Id", &uid)
+        .json(&json!({"session_id": "session-123", "memory_types": ["working"], "reason": "contract test"}))
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    let body: Value = r.json().await.unwrap();
+    assert_eq!(status, 200, "documented purge example: {body}");
+    assert!(body["purged"].is_number(), "{body}");
+
+    // Same request without session_id
+    let r = client
+        .post(format!("{base}/v1/memories/purge"))
+        .header("X-User-Id", &uid)
+        .json(&json!({"memory_types": ["working"], "reason": "contract test"}))
+        .send()
+        .await
+        .unwrap();
+    let status = r.status();
+    let headers = r.headers().clone();
+    let body = r.text().await.unwrap();
+    assert_eq!(status, 422, "{body}");
+    assert!(body.contains("memory_types requires session_id"), "{body}");
+    assert_plain_text_error("purge 422", status, &headers, &body);
+}
+
 // ── Snapshot rollback ─────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -11798,281 +12147,3 @@ async fn test_correct_content_length_by_query_is_422_without_write() {
     assert_correct_content_length(true).await;
 }
 
-// ── Contract tests: branch names, snapshot edges, error responses ────────────
-
-async fn contract_snapshot_names(client: &reqwest::Client, base: &str, uid: &str) -> Vec<String> {
-    let body: Value = client
-        .get(format!("{base}/v1/snapshots?limit=100"))
-        .header("X-User-Id", uid)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    body["snapshots"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|s| s["name"].as_str().map(str::to_owned))
-        .collect()
-}
-
-/// Needs #897 (branch name validation); fails on main until #897 is merged.
-#[tokio::test]
-async fn test_api_branch_create_rejects_reserved_and_blank_names() {
-    let (base, client, _server) = spawn_server().await;
-    let uid = uid();
-    for name in ["main", " main ", "", "   "] {
-        let r = client
-            .post(format!("{base}/v1/branches"))
-            .header("X-User-Id", &uid)
-            .json(&json!({ "name": name }))
-            .send()
-            .await
-            .unwrap();
-        let status = r.status();
-        let body = r.text().await.unwrap();
-        assert!(
-            status.is_client_error(),
-            "branch name {name:?} should be rejected with 4xx, got {status}: {body}"
-        );
-    }
-    let body: Value = client
-        .get(format!("{base}/v1/branches"))
-        .header("X-User-Id", &uid)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let mains = body["branches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|b| b["name"] == "main")
-        .count();
-    assert_eq!(
-        mains, 1,
-        "branch list must contain exactly one main: {body}"
-    );
-}
-
-#[tokio::test]
-async fn test_api_snapshot_duplicate_name_returns_409_and_keeps_original() {
-    let (base, client, _server) = spawn_server().await;
-    let uid = uid();
-    let name = format!("dup_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-    let create = |desc: &'static str| {
-        client
-            .post(format!("{base}/v1/snapshots"))
-            .header("X-User-Id", &uid)
-            .json(&json!({ "name": name, "description": desc }))
-            .send()
-    };
-    let r = create("first").await.unwrap();
-    assert_eq!(r.status(), 201);
-    let first: Value = r.json().await.unwrap();
-
-    let r = create("second").await.unwrap();
-    let status = r.status();
-    let body = r.text().await.unwrap();
-    assert_eq!(status, 409, "duplicate snapshot name: {body}");
-
-    let list: Value = client
-        .get(format!("{base}/v1/snapshots?limit=100"))
-        .header("X-User-Id", &uid)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let same: Vec<&Value> = list["snapshots"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|s| s["name"] == name.as_str())
-        .collect();
-    assert_eq!(same.len(), 1, "original snapshot must be kept once: {list}");
-    assert_eq!(
-        same[0]["created_at"], first["created_at"],
-        "original snapshot must be unchanged: {list}"
-    );
-}
-
-#[tokio::test]
-async fn test_api_snapshot_invalid_names_return_4xx_and_create_nothing() {
-    let (base, client, _server) = spawn_server().await;
-    let uid = uid();
-    let before = contract_snapshot_names(&client, &base, &uid).await;
-    let overlong = "a".repeat(41);
-    for name in ["", "   ", "bad-name", "bad name", "1abc", overlong.as_str()] {
-        let r = client
-            .post(format!("{base}/v1/snapshots"))
-            .header("X-User-Id", &uid)
-            .json(&json!({ "name": name }))
-            .send()
-            .await
-            .unwrap();
-        let status = r.status();
-        let body = r.text().await.unwrap();
-        assert!(
-            status.is_client_error(),
-            "snapshot name {name:?} should be rejected with 4xx, got {status}: {body}"
-        );
-    }
-    let after = contract_snapshot_names(&client, &base, &uid).await;
-    assert_eq!(
-        before, after,
-        "rejected snapshot names must not create snapshots"
-    );
-}
-
-#[tokio::test]
-async fn test_api_snapshot_created_at_is_present_and_parseable() {
-    let (base, client, _server) = spawn_server().await;
-    let uid = uid();
-    let name = format!("ts_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-    let r = client
-        .post(format!("{base}/v1/snapshots"))
-        .header("X-User-Id", &uid)
-        .json(&json!({ "name": name }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), 201);
-    let created: Value = r.json().await.unwrap();
-    let list: Value = client
-        .get(format!("{base}/v1/snapshots?limit=100"))
-        .header("X-User-Id", &uid)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let listed = list["snapshots"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == name.as_str())
-        .unwrap_or_else(|| panic!("snapshot missing from list: {list}"))
-        .clone();
-    for (label, snap) in [("create response", &created), ("list entry", &listed)] {
-        let ts = snap["created_at"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{label}: created_at must be a non-null string: {snap}"));
-        assert!(
-            chrono::DateTime::parse_from_rfc3339(ts).is_ok(),
-            "{label}: created_at must be parseable, got {ts:?}"
-        );
-    }
-}
-
-fn assert_plain_text_error(
-    label: &str,
-    status: reqwest::StatusCode,
-    headers: &reqwest::header::HeaderMap,
-    body: &str,
-) {
-    let ct = headers
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert!(
-        ct.starts_with("text/plain"),
-        "{label}: {status} error should be plain text, got content-type {ct:?}: {body}"
-    );
-    assert!(
-        !body.trim().is_empty(),
-        "{label}: error body must not be empty"
-    );
-    assert!(
-        serde_json::from_str::<Value>(body).is_err(),
-        "{label}: error body should be plain text, not JSON: {body}"
-    );
-}
-
-#[tokio::test]
-async fn test_api_error_responses_are_plain_text_with_documented_status() {
-    let mk = "contract-master-key";
-    let (base, client, _server) = spawn_server_with_master_key(mk).await;
-    let uid = uid();
-    let auth = format!("Bearer {mk}");
-
-    // 401: missing token
-    let r = client
-        .get(format!("{base}/v1/memories"))
-        .send()
-        .await
-        .unwrap();
-    let status = r.status();
-    assert_eq!(status, 401);
-    let headers = r.headers().clone();
-    assert_plain_text_error("401", status, &headers, &r.text().await.unwrap());
-
-    // 404: unknown snapshot (GET /v1/memories/:id answers a missing id with 200 null by design)
-    let r = client
-        .get(format!("{base}/v1/snapshots/no_such_snapshot_404"))
-        .header("Authorization", &auth)
-        .header("X-User-Id", &uid)
-        .send()
-        .await
-        .unwrap();
-    let status = r.status();
-    let headers = r.headers().clone();
-    let body = r.text().await.unwrap();
-    assert_eq!(status, 404, "{body}");
-    assert_plain_text_error("404", status, &headers, &body);
-
-    // 422: invalid memory_type on store
-    let r = client
-        .post(format!("{base}/v1/memories"))
-        .header("Authorization", &auth)
-        .header("X-User-Id", &uid)
-        .json(&json!({"content": "contract test", "memory_type": "not_a_type"}))
-        .send()
-        .await
-        .unwrap();
-    let status = r.status();
-    let headers = r.headers().clone();
-    let body = r.text().await.unwrap();
-    assert_eq!(status, 422, "{body}");
-    assert_plain_text_error("422", status, &headers, &body);
-}
-
-#[tokio::test]
-async fn test_api_purge_documented_example_and_missing_session_id() {
-    let (base, client, _server) = spawn_server().await;
-    let uid = uid();
-
-    // Documented purge example (skills/api-reference/SKILL.md)
-    let r = client
-        .post(format!("{base}/v1/memories/purge"))
-        .header("X-User-Id", &uid)
-        .json(&json!({"session_id": "session-123", "memory_types": ["working"], "reason": "contract test"}))
-        .send()
-        .await
-        .unwrap();
-    let status = r.status();
-    let body: Value = r.json().await.unwrap();
-    assert_eq!(status, 200, "documented purge example: {body}");
-    assert!(body["purged"].is_number(), "{body}");
-
-    // Same request without session_id
-    let r = client
-        .post(format!("{base}/v1/memories/purge"))
-        .header("X-User-Id", &uid)
-        .json(&json!({"memory_types": ["working"], "reason": "contract test"}))
-        .send()
-        .await
-        .unwrap();
-    let status = r.status();
-    let headers = r.headers().clone();
-    let body = r.text().await.unwrap();
-    assert_eq!(status, 422, "{body}");
-    assert!(body.contains("memory_types requires session_id"), "{body}");
-    assert_plain_text_error("purge 422", status, &headers, &body);
-}

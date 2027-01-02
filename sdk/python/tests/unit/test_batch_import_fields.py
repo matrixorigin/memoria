@@ -1,4 +1,4 @@
-"""Batch writes cannot carry fields reserved for individual memory imports."""
+"""Batch writes require an array of objects without single-store import fields."""
 
 from __future__ import annotations
 
@@ -23,6 +23,35 @@ async def _store_batch(use_async: bool, items: list[dict]) -> None:
     else:
         with MemoriaClient(BASE_URL, API_KEY, max_retries=0) as sync_client:
             sync_client.memories.store_batch(items, branch="main")
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("items", "message"),
+    [
+        (None, "items must be"),
+        ({"content": "one"}, "items must be"),
+        ([{"content": "one"}, "two"], r"items\[1\] must be"),
+        ([{"content": "one"}, b"two"], r"items\[1\] must be"),
+    ],
+)
+async def test_invalid_batch_shape_fails_before_dispatch(
+    httpx_mock: HTTPXMock, use_async: bool, items: object, message: str
+) -> None:
+    httpx_mock.add_response(status_code=422, text="invalid batch", is_optional=True)
+    with pytest.raises(MemoriaValidationError, match=f"store_batch: {message}"):
+        await _store_batch(use_async, items)  # type: ignore[arg-type]
+    assert not httpx_mock.get_requests()
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+async def test_batch_tuple_still_sends_an_array(httpx_mock: HTTPXMock, use_async: bool) -> None:
+    items = ({"content": "one"}, {"content": "two"})
+    httpx_mock.add_response(status_code=201, json=[MEMORY_STUB, MEMORY_STUB])
+    await _store_batch(use_async, items)  # type: ignore[arg-type]
+    request = httpx_mock.get_request()
+    assert request is not None
+    assert json.loads(request.content) == {"memories": list(items), "branch": "main"}
 
 
 @pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])

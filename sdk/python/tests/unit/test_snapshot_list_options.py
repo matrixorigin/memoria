@@ -1,8 +1,31 @@
 """Snapshot list clients must forward the optional server-side listing controls."""
 
+from enum import Enum
+
 import pytest
 
 from memoria import MemoriaValidationError
+
+
+class Page(int, Enum):
+    SIZE = 25
+    START = 50
+
+
+@pytest.mark.parametrize("limit,offset", [(Page.SIZE, Page.START), (25, 50)])
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+async def test_snapshot_page_uses_decimal_integers(
+    sync_client, async_client, httpx_mock, use_async, limit, offset
+):
+    httpx_mock.add_response(method="GET", json={"snapshots": []})
+    if use_async:
+        await async_client.snapshots.list(limit=limit, offset=offset)
+    else:
+        sync_client.snapshots.list(limit=limit, offset=offset)
+
+    request = httpx_mock.get_request()
+    assert request.url.path == "/v1/snapshots"
+    assert dict(request.url.params) == {"limit": "25", "offset": "50"}
 
 
 @pytest.mark.parametrize(

@@ -47,6 +47,19 @@ def _decode_governance(data: Any) -> GovernanceResult:
     return GovernanceResult.from_dict(data)
 
 
+def _decode_reflection(data: Any, mode: str) -> GovernanceResult:
+    result = _decode_governance(data)
+    # Only the read-only preview guarantees a list, even when no clusters exist.
+    if mode == "candidates":
+        if result.skipped:
+            raise MemoriaResponseError(
+                "Invalid reflect response: candidates mode cannot be skipped"
+            )
+        if "candidates" not in data:
+            raise MemoriaResponseError("Invalid reflect response: missing candidates array")
+    return result
+
+
 class GovernanceResource:
     def __init__(self, client: _HttpTransport) -> None:
         self._client = client
@@ -66,7 +79,7 @@ class GovernanceResource:
         data = self._client._request(
             "POST", "/v1/reflect", json=body, idempotent=(mode == "candidates")
         )
-        return _decode_governance(data)
+        return _decode_reflection(data, mode)
 
 
 class AsyncGovernanceResource:
@@ -88,4 +101,4 @@ class AsyncGovernanceResource:
         data = await self._client._arequest(
             "POST", "/v1/reflect", json=body, idempotent=(mode == "candidates")
         )
-        return _decode_governance(data)
+        return _decode_reflection(data, mode)

@@ -114,6 +114,16 @@ fn normalize_branch(branch: Option<String>) -> Option<String> {
         .filter(|branch| !branch.is_empty())
 }
 
+fn validate_correction_content(new_content: &str) -> Result<(), (StatusCode, String)> {
+    if new_content.trim().is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "new_content must not be empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub async fn health() -> &'static str {
     "ok"
 }
@@ -148,15 +158,27 @@ pub async fn list_memories(
     Query(q): Query<ListQuery>,
 ) -> ApiResult<ListResponse> {
     let limit = q.limit.clamp(1, 500);
-    // Cursor is a memory_id; validate it looks like a hex string
-    let cursor = q
-        .cursor
-        .as_deref()
-        .filter(|c| c.len() == 32 && c.chars().all(|ch| ch.is_ascii_hexdigit()));
+    // Cursor is a memory_id; reject malformed cursors like POST /v1/memories/query does
+    let cursor = q.cursor.as_deref().map(str::trim);
+    if cursor.is_some_and(|c| c.len() != 32 || !c.chars().all(|ch| ch.is_ascii_hexdigit())) {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "cursor must be a 32-character hexadecimal memory_id".to_string(),
+        ));
+    }
     if let Some(tier) = q.trust_tier.as_deref() {
         parse_trust_tier(tier).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     }
+    if let Some(memory_type) = nonempty_param(q.memory_type.as_deref()) {
+        parse_memory_type(memory_type).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
+    }
     let fetch_limit = limit + 1;
+    if limit != q.limit {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "limit must be between 1 and 500".to_string(),
+        ));
+    }
     let mut memories = state
         .service
         .list_active_paged_on_branch(
@@ -426,7 +448,7 @@ pub async fn retrieve(
 ) -> ApiResult<serde_json::Value> {
     req.validate()
         .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err))?;
-    let top_k = req.top_k.clamp(1, 100);
+    let top_k = req.top_k;
     let level = memoria_service::ExplainLevel::from_str_or_bool(&req.explain);
     let retrieve_options = req
         .retrieve_options()
@@ -473,7 +495,7 @@ pub async fn search(
 ) -> ApiResult<serde_json::Value> {
     req.validate()
         .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err))?;
-    let top_k = req.top_k.clamp(1, 100);
+    let top_k = req.top_k;
     let level = memoria_service::ExplainLevel::from_str_or_bool(&req.explain);
     let retrieve_options = req
         .retrieve_options()
@@ -551,6 +573,7 @@ pub async fn correct_memory(
     Path(id): Path<String>,
     Json(req): Json<CorrectRequest>,
 ) -> ApiResult<MemoryResponse> {
+    validate_correction_content(&req.new_content)?;
     let effective_user_id = if auth.is_master {
         find_memory_any_user(&state, &id, branch_param(req.branch.as_deref()))
             .await?
@@ -586,6 +609,7 @@ pub async fn correct_by_query(
     auth: AuthUser,
     Json(req): Json<CorrectByQueryRequest>,
 ) -> ApiResult<MemoryResponse> {
+    validate_correction_content(&req.new_content)?;
     req.validate()
         .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err))?;
     let retrieve_options = req

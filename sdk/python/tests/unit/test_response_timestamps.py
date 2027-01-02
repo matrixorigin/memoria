@@ -72,3 +72,16 @@ def test_rfc3339_lowercase_designators(sync_client, httpx_mock, stamp):
     assert item.observed_at == item.created_at == expected
     assert Snapshot.from_dict({"name": "s", "created_at": stamp}).created_at == expected
     assert Branch.from_dict({"name": "b", "created_at": stamp}).created_at == expected
+
+
+@pytest.mark.parametrize("offset", ["+05:60", "-00:99", "+0560"])
+def test_list_does_not_roll_invalid_offset_minutes_into_hours(sync_client, httpx_mock, offset):
+    httpx_mock.add_response(json={"items": [
+        {"memory_id": "m1", "content": "first", "observed_at": f"2026-11-11T04:42:18{offset}"},
+        {"memory_id": "m2", "content": "second", "observed_at": "2026-11-11T04:42:18+05:59"},
+    ]})
+
+    first, second = sync_client.memories.list().items
+
+    assert first.observed_at is None
+    assert second.observed_at == datetime(2026, 11, 10, 22, 43, 18, tzinfo=timezone.utc)
