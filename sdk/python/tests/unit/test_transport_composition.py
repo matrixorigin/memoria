@@ -1,6 +1,7 @@
 """Composed retry policies share one budget and preserve request identity."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -43,6 +44,44 @@ def client_call(request, monkeypatch):
             return getattr(getattr(client, resource), operation)(*args, **kwargs)
 
     return call, delays, on_wait
+
+
+@pytest.mark.parametrize("operation", ["list", "query"])
+async def test_memory_page_retries_zero_byte_json(httpx_mock, client_call, operation):
+    call, delays, _ = client_call
+    kwargs = {"cursor": "b" * 32, "trust_tier": "T3", "limit": 1}
+    httpx_mock.add_response(headers={"Content-Type": "application/json"})
+    row = {**MEMORY_STUB, "memory_id": "a" * 32}
+    httpx_mock.add_response(json={"items": [row], "next_cursor": row["memory_id"]})
+
+    page = await call("memories", operation, kwargs=kwargs, max_retries=1)
+
+    assert [item.memory_id for item in page.items] == [row["memory_id"]]
+    assert page.next_cursor == row["memory_id"]
+    first, retry = httpx_mock.get_requests()
+    assert (retry.method, retry.url, retry.content) == (first.method, first.url, first.content)
+    assert delays == [0.5]
+
+
+@pytest.mark.parametrize("operation", ["list", "query"])
+async def test_memory_page_json_null_is_not_retried(httpx_mock, client_call, operation):
+    call, delays, _ = client_call
+    httpx_mock.add_response(headers={"Content-Type": "application/json"}, content=b"null")
+    with pytest.raises(MemoriaResponseError):
+        await call("memories", operation, kwargs={"trust_tier": "T3"}, max_retries=1)
+    assert len(httpx_mock.get_requests()) == 1
+    assert delays == []
+
+
+@pytest.mark.parametrize("operation", ["list", "query"])
+async def test_memory_page_zero_byte_json_exhausts_budget(httpx_mock, client_call, operation):
+    call, delays, _ = client_call
+    httpx_mock.add_response(headers={"Content-Type": "application/json"}, is_reusable=True)
+    with pytest.raises(MemoriaConnectionError) as caught:
+        await call("memories", operation, kwargs={"trust_tier": "T3"}, max_retries=1)
+    assert isinstance(caught.value.__cause__, json.JSONDecodeError)
+    assert len(httpx_mock.get_requests()) == 2
+    assert delays == [0.5]
 
 
 @pytest.mark.parametrize("budget", [1, 2])
