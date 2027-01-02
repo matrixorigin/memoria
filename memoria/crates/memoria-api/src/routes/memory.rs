@@ -157,6 +157,12 @@ pub async fn list_memories(
         parse_trust_tier(tier).map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, e))?;
     }
     let fetch_limit = limit + 1;
+    if limit != q.limit {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "limit must be between 1 and 500".to_string(),
+        ));
+    }
     let mut memories = state
         .service
         .list_active_paged_on_branch(
@@ -426,7 +432,7 @@ pub async fn retrieve(
 ) -> ApiResult<serde_json::Value> {
     req.validate()
         .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err))?;
-    let top_k = req.top_k.clamp(1, 100);
+    let top_k = req.top_k;
     let level = memoria_service::ExplainLevel::from_str_or_bool(&req.explain);
     let retrieve_options = req
         .retrieve_options()
@@ -473,7 +479,7 @@ pub async fn search(
 ) -> ApiResult<serde_json::Value> {
     req.validate()
         .map_err(|err| (StatusCode::UNPROCESSABLE_ENTITY, err))?;
-    let top_k = req.top_k.clamp(1, 100);
+    let top_k = req.top_k;
     let level = memoria_service::ExplainLevel::from_str_or_bool(&req.explain);
     let retrieve_options = req
         .retrieve_options()

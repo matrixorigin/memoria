@@ -106,6 +106,12 @@ impl RetrieveRequest {
         if self.session_scope.is_some() && self.session_id.is_none() {
             return Err("session_id is required when session_scope is set".to_string());
         }
+        if self.query.trim().is_empty() {
+            return Err("query is required".to_string());
+        }
+        if !(1..=100).contains(&self.top_k) {
+            return Err("top_k must be between 1 and 100".to_string());
+        }
         Ok(())
     }
 
@@ -144,6 +150,12 @@ impl SearchRequest {
     pub fn validate(&self) -> Result<(), String> {
         if self.session_scope.is_some() && self.session_id.is_none() {
             return Err("session_id is required when session_scope is set".to_string());
+        }
+        if self.query.trim().is_empty() {
+            return Err("query is required".to_string());
+        }
+        if !(1..=100).contains(&self.top_k) {
+            return Err("top_k must be between 1 and 100".to_string());
         }
         Ok(())
     }
