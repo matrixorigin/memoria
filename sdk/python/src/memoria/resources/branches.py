@@ -109,6 +109,14 @@ def _diff_items_params(limit: int | None, cursor: str | None) -> dict[str, Any]:
     return _strip_none({"limit": limit})
 
 
+def _parse_diff_summary(data: Any) -> dict[str, Any]:
+    summary = _require_object(data, "branch diff")
+    # Count-only summaries omit result. The REST handler uses text even for no changes.
+    if "result" in summary and not isinstance(summary["result"], str):
+        raise MemoriaResponseError("Invalid branch diff response: result must be text")
+    return summary
+
+
 def _branch_creation_response(data: Any, name: str) -> Branch:
     """Reject malformed success responses rather than reporting a phantom branch."""
     if (
@@ -211,7 +219,7 @@ class BranchesResource:
     def diff(self, name: str) -> dict[str, Any]:
         """Return high-level diff statistics (no pagination)."""
         data = self._client._request("GET", _branch_path(name, "/diff"))
-        return _require_object(data, "branch diff")
+        return _parse_diff_summary(data)
 
     def diff_items(
         self,
@@ -293,7 +301,7 @@ class AsyncBranchesResource:
 
     async def diff(self, name: str) -> dict[str, Any]:
         data = await self._client._arequest("GET", _branch_path(name, "/diff"))
-        return _require_object(data, "branch diff")
+        return _parse_diff_summary(data)
 
     async def diff_items(
         self,
